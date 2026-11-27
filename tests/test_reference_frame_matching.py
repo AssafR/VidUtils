@@ -17,6 +17,10 @@ from trim_padding import (
     DEFAULT_BLACK_ENTROPY_THRESHOLD,
     DEFAULT_BLACK_BRIGHTNESS_THRESHOLD,
     DEFAULT_BLUE_THRESHOLD,
+    DEFAULT_DARK_NOISE_BRIGHTNESS_THRESHOLD,
+    DEFAULT_DARK_NOISE_ENTROPY_THRESHOLD,
+    DEFAULT_DARK_NOISE_MIN_ENTROPY_THRESHOLD,
+    DEFAULT_MIN_REMOVABLE_STREAK_SECONDS,
     DEFAULT_NOISE_ENTROPY_THRESHOLD,
     calculate_removable_signal_distance,
     calculate_removable_window_distance,
@@ -25,6 +29,7 @@ from trim_padding import (
     describe_removed_areas,
     find_content_range,
     find_keyframe_bounds,
+    is_dark_noisy_frame,
     scan_signal_types,
 )
 from save_frame_from_file import (
@@ -53,6 +58,12 @@ BLUE_BLACK_OPENING_VIDEO_PATH = (
 )
 TRAILING_KEYFRAME_OVERLAP_VIDEO_PATH = (
     Path(__file__).parent / "data" / "trailing-keyframe-overlap.mkv"
+)
+DS9_DARK_SCENE_VIDEO_PATH = (
+    Path(__file__).parent / "data" / "ds9-dark-scene-transition.mkv"
+)
+BUFFY_DARK_NOISE_VIDEO_PATH = (
+    Path(__file__).parent / "data" / "buffy-noisy-dark-transition.mkv"
 )
 
 
@@ -254,6 +265,31 @@ def test_low_entropy_is_not_black_without_very_low_brightness() -> None:
         entropy=1.95,
         black_entropy_threshold=DEFAULT_BLACK_ENTROPY_THRESHOLD,
         black_brightness_threshold=DEFAULT_BLACK_BRIGHTNESS_THRESHOLD,
+    )
+
+
+def test_dark_noise_classifier_uses_brightness_and_entropy_bounds() -> None:
+    dark_noise = np.full((8, 8, 3), 20, dtype=np.uint8)
+    assert is_dark_noisy_frame(
+        dark_noise,
+        entropy=3.1,
+        dark_noise_min_entropy_threshold=2.8,
+        dark_noise_entropy_threshold=4.0,
+        dark_noise_brightness_threshold=35.0,
+    )
+    assert not is_dark_noisy_frame(
+        dark_noise,
+        entropy=2.0,
+        dark_noise_min_entropy_threshold=2.8,
+        dark_noise_entropy_threshold=4.0,
+        dark_noise_brightness_threshold=35.0,
+    )
+    assert not is_dark_noisy_frame(
+        np.full((8, 8, 3), 40, dtype=np.uint8),
+        entropy=3.1,
+        dark_noise_min_entropy_threshold=2.8,
+        dark_noise_entropy_threshold=4.0,
+        dark_noise_brightness_threshold=35.0,
     )
 
 
@@ -661,6 +697,46 @@ def test_trailing_cut_preserves_content_until_actual_darkness() -> None:
     assert end_s == pytest.approx(25.0, abs=0.05)
 
 
+@pytest.mark.skipif(
+    not DS9_DARK_SCENE_VIDEO_PATH.is_file(),
+    reason="tests/data/ds9-dark-scene-transition.mkv is not available",
+)
+def test_ds9_dark_scene_is_not_classified_as_removable_noise() -> None:
+    import av
+
+    with av.open(str(DS9_DARK_SCENE_VIDEO_PATH)) as container:
+        stream = container.streams.video[0]
+        time_base = float(stream.time_base)
+        frame = next(
+            frame
+            for frame in container.decode(stream)
+            if frame.pts is not None and frame.pts * time_base >= 25.0
+        )
+
+    image = frame.to_ndarray(format="bgr24")
+    assert calculate_removable_signal_distance(image) > DEFAULT_BLUE_THRESHOLD
+
+
+@pytest.mark.skipif(
+    not BUFFY_DARK_NOISE_VIDEO_PATH.is_file(),
+    reason="tests/data/buffy-noisy-dark-transition.mkv is not available",
+)
+def test_buffy_dark_noise_is_classified_as_removable() -> None:
+    import av
+
+    with av.open(str(BUFFY_DARK_NOISE_VIDEO_PATH)) as container:
+        stream = container.streams.video[0]
+        time_base = float(stream.time_base)
+        frame = next(
+            frame
+            for frame in container.decode(stream)
+            if frame.pts is not None and frame.pts * time_base >= 25.0
+        )
+
+    image = frame.to_ndarray(format="bgr24")
+    assert calculate_removable_signal_distance(image) <= DEFAULT_BLUE_THRESHOLD
+
+
 def test_dark_low_entropy_tail_is_removed_but_dim_content_is_kept() -> None:
     first_no, first_time, last_time = find_content_range(
         LOW_ENTROPY_BLACK_VIDEO_PATH, DEFAULT_BLUE_THRESHOLD
@@ -846,3 +922,48 @@ def test_trim_report_is_repeated_after_ffmpeg(tmp_path, monkeypatch, capsys) -> 
     assert built_commands[2][1:4] == (9.5, 9.5, None)
     assert output.count("Inspection clip ") == 2
     assert output.count("Wrote inspection clip ") == 2
+
+
+def test_ignore_last_seconds_is_passed_to_content_search(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    import av
+    from contextlib import nullcontext
+
+    video = tmp_path / "source.mkv"
+    video.touch()
+    search_args: list[tuple[object, ...]] = []
+
+    def find_content(*args):
+        search_args.append(args)
+        return 10, 0.0, 9.0
+
+    monkeypatch.setattr(trim_padding.shutil, "which", lambda _: "ffmpeg")
+    monkeypatch.setattr(trim_padding, "find_content_range", find_content)
+    monkeypatch.setattr(trim_padding, "find_keyframe_bounds", lambda *args: (0.5, 9.5))
+    monkeypatch.setattr(
+        av,
+        "open",
+        lambda *_: nullcontext(SimpleNamespace(duration=10 * av.time_base)),
+    )
+
+    assert trim_padding.main(
+        [str(video), "--ignore-last-seconds", "7", "--dry-run"]
+    ) == 0
+    capsys.readouterr()
+
+    assert search_args == [
+        (
+            video,
+            DEFAULT_BLUE_THRESHOLD,
+            DEFAULT_NOISE_ENTROPY_THRESHOLD,
+            DEFAULT_BLACK_ENTROPY_THRESHOLD,
+            DEFAULT_MIN_REMOVABLE_STREAK_SECONDS,
+            DEFAULT_BLACK_BRIGHTNESS_THRESHOLD,
+            7.0,
+            DEFAULT_DARK_NOISE_ENTROPY_THRESHOLD,
+            DEFAULT_DARK_NOISE_BRIGHTNESS_THRESHOLD,
+            DEFAULT_DARK_NOISE_MIN_ENTROPY_THRESHOLD,
+            trim_padding.DEFAULT_DARK_NOISE_CONTRAST_THRESHOLD,
+        )
+    ]
