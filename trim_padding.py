@@ -17,7 +17,9 @@ some removable padding may remain:
 Blue screens, black frames, and high-entropy static/noise can be classified as
 removable. The beginning is scanned forward and the ending is searched with
 random-access seeks, avoiding decoding the (usually long) middle of the file.
-The trailing search assumes the removable padding is a single final run.
+The trailing search assumes the removable padding is a single final run. An
+explicit ``--ignore-last-seconds`` option can be used when a short burst of
+content after that run should also be discarded.
 
 Possible future option: "smart cut" (NOT implemented)
 -----------------------------------------------------
@@ -42,6 +44,7 @@ import argparse
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -50,6 +53,10 @@ DEFAULT_BLUE_THRESHOLD = 0.1
 DEFAULT_NOISE_ENTROPY_THRESHOLD = 4.5
 DEFAULT_BLACK_ENTROPY_THRESHOLD = 1.9
 DEFAULT_BLACK_BRIGHTNESS_THRESHOLD = 5.0
+DEFAULT_DARK_NOISE_ENTROPY_THRESHOLD = 4.0
+DEFAULT_DARK_NOISE_MIN_ENTROPY_THRESHOLD = 2.8
+DEFAULT_DARK_NOISE_BRIGHTNESS_THRESHOLD = 40.0
+DEFAULT_DARK_NOISE_CONTRAST_THRESHOLD = 15.0
 DEFAULT_MIN_REMOVABLE_STREAK_SECONDS = 10.0
 MIN_REMOVABLE_WINDOW_FRACTION = 0.9
 REMOVABLE_WINDOW_SAMPLE_INTERVAL_SECONDS = 0.5
@@ -68,14 +75,35 @@ def is_black_frame(
     )
 
 
+def is_dark_noisy_frame(
+    frame_bgr: np.ndarray,
+    entropy: float,
+    dark_noise_min_entropy_threshold: float,
+    dark_noise_entropy_threshold: float,
+    dark_noise_brightness_threshold: float,
+    dark_noise_contrast_threshold: float = DEFAULT_DARK_NOISE_CONTRAST_THRESHOLD,
+) -> bool:
+    """Return whether a dim, textured frame is likely dark recording noise."""
+    grayscale = np.mean(frame_bgr, axis=2)
+    return (
+        dark_noise_min_entropy_threshold <= entropy <= dark_noise_entropy_threshold
+        and float(np.mean(frame_bgr)) <= dark_noise_brightness_threshold
+        and float(np.std(grayscale)) <= dark_noise_contrast_threshold
+    )
+
+
 def calculate_removable_signal_distance(
     frame_bgr: np.ndarray,
     _reference_bgr: np.ndarray | None = None,
     noise_entropy_threshold: float = DEFAULT_NOISE_ENTROPY_THRESHOLD,
     black_entropy_threshold: float = DEFAULT_BLACK_ENTROPY_THRESHOLD,
     black_brightness_threshold: float = DEFAULT_BLACK_BRIGHTNESS_THRESHOLD,
+    dark_noise_entropy_threshold: float = DEFAULT_DARK_NOISE_ENTROPY_THRESHOLD,
+    dark_noise_min_entropy_threshold: float = DEFAULT_DARK_NOISE_MIN_ENTROPY_THRESHOLD,
+    dark_noise_brightness_threshold: float = DEFAULT_DARK_NOISE_BRIGHTNESS_THRESHOLD,
+    dark_noise_contrast_threshold: float = DEFAULT_DARK_NOISE_CONTRAST_THRESHOLD,
 ) -> float:
-    """Return blue distance, treating static and truly dark frames as removable."""
+    """Return blue distance, treating static, black, and dark-noise frames as removable."""
     from save_frame_from_file import calculate_blue_screen_distance, calculate_local_entropy
 
     entropy = calculate_local_entropy(frame_bgr)
@@ -84,6 +112,13 @@ def calculate_removable_signal_distance(
         entropy,
         black_entropy_threshold,
         black_brightness_threshold,
+    ) or is_dark_noisy_frame(
+        frame_bgr,
+        entropy,
+        dark_noise_entropy_threshold=dark_noise_entropy_threshold,
+        dark_noise_brightness_threshold=dark_noise_brightness_threshold,
+        dark_noise_min_entropy_threshold=dark_noise_min_entropy_threshold,
+        dark_noise_contrast_threshold=dark_noise_contrast_threshold,
     ):
         return 0.0
     return calculate_blue_screen_distance(frame_bgr)
@@ -95,6 +130,10 @@ def classify_signal_types(
     noise_entropy_threshold: float,
     black_entropy_threshold: float,
     black_brightness_threshold: float = DEFAULT_BLACK_BRIGHTNESS_THRESHOLD,
+    dark_noise_entropy_threshold: float = DEFAULT_DARK_NOISE_ENTROPY_THRESHOLD,
+    dark_noise_min_entropy_threshold: float = DEFAULT_DARK_NOISE_MIN_ENTROPY_THRESHOLD,
+    dark_noise_brightness_threshold: float = DEFAULT_DARK_NOISE_BRIGHTNESS_THRESHOLD,
+    dark_noise_contrast_threshold: float = DEFAULT_DARK_NOISE_CONTRAST_THRESHOLD,
 ) -> set[str]:
     from save_frame_from_file import calculate_blue_screen_distance, calculate_local_entropy
 
@@ -110,6 +149,15 @@ def classify_signal_types(
         black_brightness_threshold,
     ):
         kinds.add("BLACK")
+    if is_dark_noisy_frame(
+        frame_bgr,
+        entropy,
+        dark_noise_min_entropy_threshold,
+        dark_noise_entropy_threshold,
+        dark_noise_brightness_threshold,
+        dark_noise_contrast_threshold,
+    ):
+        kinds.add("DARK_NOISE")
     if entropy >= noise_entropy_threshold:
         kinds.add("STATIC")
     return kinds
@@ -125,6 +173,10 @@ def calculate_removable_window_distance(
     *,
     blue_only: bool = False,
     black_brightness_threshold: float = DEFAULT_BLACK_BRIGHTNESS_THRESHOLD,
+    dark_noise_entropy_threshold: float = DEFAULT_DARK_NOISE_ENTROPY_THRESHOLD,
+    dark_noise_min_entropy_threshold: float = DEFAULT_DARK_NOISE_MIN_ENTROPY_THRESHOLD,
+    dark_noise_contrast_threshold: float = DEFAULT_DARK_NOISE_CONTRAST_THRESHOLD,
+    dark_noise_brightness_threshold: float = DEFAULT_DARK_NOISE_BRIGHTNESS_THRESHOLD,
 ) -> float:
     """Return the non-removable fraction in a stream-relative time window."""
     if end_s <= start_s:
@@ -172,6 +224,10 @@ def calculate_removable_window_distance(
                         noise_entropy_threshold=noise_entropy_threshold,
                         black_entropy_threshold=black_entropy_threshold,
                         black_brightness_threshold=black_brightness_threshold,
+                        dark_noise_entropy_threshold=dark_noise_entropy_threshold,
+                        dark_noise_min_entropy_threshold=dark_noise_min_entropy_threshold,
+                        dark_noise_brightness_threshold=dark_noise_brightness_threshold,
+                        dark_noise_contrast_threshold=dark_noise_contrast_threshold,
                     )
                 total_samples += 1
                 if distance <= blue_threshold:
@@ -219,15 +275,19 @@ def find_first_sustained_informative_frame(
     minimum_streak_seconds: float,
     black_brightness_threshold: float,
     duration_seconds: float,
+    dark_noise_entropy_threshold: float = DEFAULT_DARK_NOISE_ENTROPY_THRESHOLD,
+    dark_noise_brightness_threshold: float = DEFAULT_DARK_NOISE_BRIGHTNESS_THRESHOLD,
+    dark_noise_min_entropy_threshold: float = DEFAULT_DARK_NOISE_MIN_ENTROPY_THRESHOLD,
+    dark_noise_contrast_threshold: float = DEFAULT_DARK_NOISE_CONTRAST_THRESHOLD,
 ) -> tuple[int, float] | None:
     import av
-    from tqdm import tqdm
+    from utils import EtaTqdm
 
     with av.open(str(video_file)) as container:
         stream = container.streams.video[0]
         time_base = float(stream.time_base)
         origin = (stream.start_time or 0) * time_base
-        with tqdm(
+        with EtaTqdm(
             desc="* Scanning for sustained leading content",
             unit=" frames",
         ) as progress:
@@ -246,6 +306,10 @@ def find_first_sustained_informative_frame(
                     noise_entropy_threshold=noise_entropy_threshold,
                     black_entropy_threshold=black_entropy_threshold,
                     black_brightness_threshold=black_brightness_threshold,
+                    dark_noise_entropy_threshold=dark_noise_entropy_threshold,
+                    dark_noise_min_entropy_threshold=dark_noise_min_entropy_threshold,
+                    dark_noise_brightness_threshold=dark_noise_brightness_threshold,
+                    dark_noise_contrast_threshold=dark_noise_contrast_threshold,
                 )
                 if frame_distance <= threshold:
                     continue
@@ -257,6 +321,10 @@ def find_first_sustained_informative_frame(
                     noise_entropy_threshold,
                     black_entropy_threshold,
                     black_brightness_threshold=black_brightness_threshold,
+                    dark_noise_entropy_threshold=dark_noise_entropy_threshold,
+                    dark_noise_min_entropy_threshold=dark_noise_min_entropy_threshold,
+                    dark_noise_brightness_threshold=dark_noise_brightness_threshold,
+                    dark_noise_contrast_threshold=dark_noise_contrast_threshold,
                 )
                 if is_confirmed_informative_window(window_distance):
                     return frame_no, frame_time
@@ -270,17 +338,24 @@ def find_content_range(
     black_entropy_threshold: float = DEFAULT_BLACK_ENTROPY_THRESHOLD,
     minimum_streak_seconds: float = DEFAULT_MIN_REMOVABLE_STREAK_SECONDS,
     black_brightness_threshold: float = DEFAULT_BLACK_BRIGHTNESS_THRESHOLD,
+    ignored_trailing_seconds: float = 0.0,
+    dark_noise_entropy_threshold: float = DEFAULT_DARK_NOISE_ENTROPY_THRESHOLD,
+    dark_noise_brightness_threshold: float = DEFAULT_DARK_NOISE_BRIGHTNESS_THRESHOLD,
+    dark_noise_min_entropy_threshold: float = DEFAULT_DARK_NOISE_MIN_ENTROPY_THRESHOLD,
+    dark_noise_contrast_threshold: float = DEFAULT_DARK_NOISE_CONTRAST_THRESHOLD,
 ) -> tuple[int, float, float]:
     """Return the leading content frame/time and conservative trailing boundary.
 
     Times are the frames' real presentation times relative to the start of the
     video stream, so no constant frame rate is assumed anywhere. With a
     nonzero minimum streak, each trailing probe is validated against a
-    qualifying look-forward window.
+    qualifying look-forward window. When ``ignored_trailing_seconds`` is
+    positive, the trailing search ends that many seconds before the file end;
+    content in the ignored interval is discarded with the trailing padding.
     """
     import av
     from PIL import Image
-    from tqdm import tqdm
+    from utils import EtaTqdm
 
     from save_frame_from_file import find_first_dissimilar_frame, find_last_dissimilar_frame_time
 
@@ -293,6 +368,11 @@ def find_content_range(
             REMOVABLE_WINDOW_SAMPLE_INTERVAL_SECONDS,
             1.0 / float(stream.average_rate),
         )
+    if ignored_trailing_seconds < 0.0:
+        raise ValueError("ignored_trailing_seconds must be non-negative")
+    if ignored_trailing_seconds >= duration_s:
+        raise ValueError("ignored_trailing_seconds must be shorter than the video")
+    search_end_s = duration_s - ignored_trailing_seconds
 
     reference = Image.new("RGB", (1, 1), color="black")  # unused by the blue distance
 
@@ -302,7 +382,11 @@ def find_content_range(
             reference_bgr,
             noise_entropy_threshold,
             black_entropy_threshold,
-            black_brightness_threshold,
+            black_brightness_threshold=black_brightness_threshold,
+            dark_noise_entropy_threshold=dark_noise_entropy_threshold,
+            dark_noise_min_entropy_threshold=dark_noise_min_entropy_threshold,
+            dark_noise_brightness_threshold=dark_noise_brightness_threshold,
+            dark_noise_contrast_threshold=dark_noise_contrast_threshold,
         )
 
     first_no, _, first_time = find_first_dissimilar_frame(
@@ -329,6 +413,7 @@ def find_content_range(
             noise_entropy_threshold,
             black_entropy_threshold,
             black_brightness_threshold=black_brightness_threshold,
+            dark_noise_brightness_threshold=-1.0,
         )
         if is_confirmed_removable_window(leading_window_distance):
             leading_content = find_first_sustained_informative_frame(
@@ -339,6 +424,10 @@ def find_content_range(
                 minimum_streak_seconds,
                 black_brightness_threshold,
                 duration_s,
+                dark_noise_entropy_threshold,
+                -1.0,
+                dark_noise_min_entropy_threshold,
+                -1.0,
             )
             if leading_content is not None:
                 first_no, first_time = leading_content
@@ -347,7 +436,7 @@ def find_content_range(
                 first_no = 0
                 first_time = origin
 
-    with tqdm(desc="* Bisection search for trailing removable streak", unit=" probes") as bar:
+    with EtaTqdm(desc="* Bisection search for trailing removable streak", unit=" probes") as bar:
         def on_probe(time_s: float, distance: float) -> None:
             bar.update(1)
             bar.set_postfix(t=f"{time_s:.3f}s", distance=f"{distance:.3f}")
@@ -358,6 +447,10 @@ def find_content_range(
                 noise_entropy_threshold=noise_entropy_threshold,
                 black_entropy_threshold=black_entropy_threshold,
                 black_brightness_threshold=black_brightness_threshold,
+                dark_noise_entropy_threshold=dark_noise_entropy_threshold,
+                dark_noise_min_entropy_threshold=dark_noise_min_entropy_threshold,
+                dark_noise_brightness_threshold=dark_noise_brightness_threshold,
+                dark_noise_contrast_threshold=dark_noise_contrast_threshold,
             )
             if frame_distance > threshold:
                 return 1.0
@@ -375,16 +468,26 @@ def find_content_range(
                 noise_entropy_threshold,
                 black_entropy_threshold,
                 black_brightness_threshold=black_brightness_threshold,
+                dark_noise_entropy_threshold=dark_noise_entropy_threshold,
+                dark_noise_min_entropy_threshold=dark_noise_min_entropy_threshold,
+                dark_noise_brightness_threshold=dark_noise_brightness_threshold,
             )
             if not is_confirmed_removable_window(window_distance):
                 return 1.0
             return window_distance
 
         known_similar_time = None
-        if minimum_streak_seconds > 0.0:
+        if ignored_trailing_seconds > 0.0:
+            known_similar_time = origin + search_end_s
+            if minimum_streak_seconds > 0.0:
+                known_similar_time -= minimum_streak_seconds
+        elif minimum_streak_seconds > 0.0:
             known_similar_time = origin + duration_s - minimum_streak_seconds
-            if known_similar_time <= search_first_time:
-                return first_no, first_time - origin, duration_s
+        if known_similar_time is not None and (
+            minimum_streak_seconds > 0.0
+            and known_similar_time <= search_first_time
+        ):
+            return first_no, first_time - origin, search_end_s
 
         last_time, _ = find_last_dissimilar_frame_time(
             video_file,
@@ -420,33 +523,36 @@ def find_keyframe_bounds(
     Times are relative to the start of the video stream.
     """
     import av
+    from utils import snap_range_to_keyframes
 
     with av.open(str(video_file)) as container:
         stream = container.streams.video[0]
         time_base = float(stream.time_base)
         origin = (stream.start_time or 0) * time_base
         eps = 0.25 / float(stream.average_rate)
-
-        def keyframe_times_from(target_s: float):
+        keyframes: list[float] = []
+        for target_index, target_s in enumerate(
+            (max(0.0, first_time), last_time)
+        ):
             container.seek(
                 round((target_s + origin) / time_base),
-                backward=True, any_frame=False, stream=stream,
+                backward=True,
+                any_frame=False,
+                stream=stream,
             )
             for packet in container.demux(stream):
-                if packet.pts is not None and packet.is_keyframe:
-                    yield packet.pts * time_base - origin
-
-        start_s = max(0.0, first_time)
-        for key_s in keyframe_times_from(start_s):
-            start_s = min(start_s, key_s)
-            break
-
-        end_s = None
-        for key_s in keyframe_times_from(last_time):
-            if key_s > last_time + eps:
-                end_s = key_s
-                break
-    return start_s, end_s
+                if packet.pts is None or not packet.is_keyframe:
+                    continue
+                key_s = packet.pts * time_base - origin
+                keyframes.append(key_s)
+                if target_index == 0 or key_s > last_time + eps:
+                    break
+    return snap_range_to_keyframes(
+        max(0.0, first_time),
+        last_time,
+        sorted(set(keyframes)),
+        end_strict=True,
+    )
 
 def build_ffmpeg_command(
     video_file: Path,
@@ -456,16 +562,15 @@ def build_ffmpeg_command(
     end_s: float | None,
     overwrite: bool,
 ) -> list[str]:
-    # seek_s is the time of the first content frame: it lies inside the GOP
-    # that starts at start_s, so the input seek lands on that keyframe. (Seeking
-    # at start_s itself was observed to land on an earlier keyframe.) -t counts from seek_s and limits
-    # by packet DTS, which lags PTS, so the end keyframe and a few frames after
-    # it may be included: frames can only be added, never lost.
-    duration_args = [] if end_s is None else ["-t", f"{end_s - seek_s:.6f}"]
+    # Stream-copy from the keyframe boundary so packets do not begin in the
+    # middle of a GOP with DTS values that precede the first copied packet.
+    # This may retain some removable frames before the first content frame,
+    # which is preferable to producing non-monotonic timestamps.
+    duration_args = [] if end_s is None else ["-t", f"{end_s - start_s:.6f}"]
     return [
         "ffmpeg", "-hide_banner", "-loglevel", "warning", "-stats",
         "-y" if overwrite else "-n",
-        "-ss", f"{seek_s:.6f}",
+        "-ss", f"{start_s:.6f}",
         *duration_args,
         "-i", str(video_file),
         "-map", "0", "-map_metadata", "0", "-map_chapters", "0",
@@ -537,11 +642,22 @@ def video_pts_span(video_file: Path) -> tuple[float, float]:
         ]
     return min(times), max(times)
 
-def format_hms(seconds: float) -> str:
-    total = round(seconds * 100) / 100
-    hours, rem = divmod(total, 3600)
-    minutes, secs = divmod(rem, 60)
-    return f"{int(hours):02d}:{int(minutes):02d}:{secs:05.2f}"
+def format_hms(seconds: float, precision: int = 2) -> str:
+    units_per_second = 10**precision
+    rounded_units = round(seconds * units_per_second)
+    duration = timedelta(
+        microseconds=abs(rounded_units) * (1_000_000 // units_per_second)
+    )
+    stamp = datetime(2000, 1, 1) + (duration - timedelta(days=duration.days))
+    sign = "-" if rounded_units < 0 else ""
+    hours = duration.days * 24 + stamp.hour
+    fraction = stamp.strftime("%f")[:precision]
+    return f"{sign}{hours:02d}:{stamp:%M:%S}.{fraction}"
+
+
+def format_time_difference(start_s: float, end_s: float) -> str:
+    """Return the difference between two timestamps as HH:MM:SS.sss."""
+    return format_hms(end_s - start_s, precision=1)
 
 
 def scan_signal_types(
@@ -553,10 +669,14 @@ def scan_signal_types(
     black_entropy_threshold: float,
     description: str,
     black_brightness_threshold: float = DEFAULT_BLACK_BRIGHTNESS_THRESHOLD,
+    dark_noise_entropy_threshold: float = DEFAULT_DARK_NOISE_ENTROPY_THRESHOLD,
+    dark_noise_brightness_threshold: float = DEFAULT_DARK_NOISE_BRIGHTNESS_THRESHOLD,
+    dark_noise_min_entropy_threshold: float = DEFAULT_DARK_NOISE_MIN_ENTROPY_THRESHOLD,
+    dark_noise_contrast_threshold: float = DEFAULT_DARK_NOISE_CONTRAST_THRESHOLD,
 ) -> set[str]:
     """Classify every decoded video frame in a stream-relative interval."""
     import av
-    from tqdm import tqdm
+    from utils import EtaTqdm
 
     kinds: set[str] = set()
     with av.open(str(video)) as container:
@@ -566,7 +686,7 @@ def scan_signal_types(
         if start_s > 0.0:
             target_pts = round((start_s + origin) / time_base)
             container.seek(target_pts, backward=True, any_frame=False, stream=stream)
-        with tqdm(desc=f"* {description}", unit=" frames") as progress:
+        with EtaTqdm(desc=f"* {description}", unit=" frames") as progress:
             for frame in container.decode(stream):
                 progress.update(1)
                 if frame.pts is None:
@@ -583,6 +703,10 @@ def scan_signal_types(
                         noise_entropy_threshold,
                         black_entropy_threshold,
                         black_brightness_threshold,
+                        dark_noise_entropy_threshold,
+                        dark_noise_min_entropy_threshold,
+                        dark_noise_brightness_threshold,
+                        dark_noise_contrast_threshold,
                     )
                 )
     return kinds
@@ -596,6 +720,10 @@ def classify_removed_areas(
     noise_entropy_threshold: float,
     black_entropy_threshold: float = DEFAULT_BLACK_ENTROPY_THRESHOLD,
     black_brightness_threshold: float = DEFAULT_BLACK_BRIGHTNESS_THRESHOLD,
+    dark_noise_entropy_threshold: float = DEFAULT_DARK_NOISE_ENTROPY_THRESHOLD,
+    dark_noise_brightness_threshold: float = DEFAULT_DARK_NOISE_BRIGHTNESS_THRESHOLD,
+    dark_noise_min_entropy_threshold: float = DEFAULT_DARK_NOISE_MIN_ENTROPY_THRESHOLD,
+    dark_noise_contrast_threshold: float = DEFAULT_DARK_NOISE_CONTRAST_THRESHOLD,
 ) -> tuple[set[str], set[str]]:
     """Return the signal types present in the full leading and trailing cut areas."""
     import av
@@ -609,6 +737,10 @@ def classify_removed_areas(
             black_entropy_threshold,
             "Classifying beginning interval",
             black_brightness_threshold,
+            dark_noise_entropy_threshold,
+            dark_noise_brightness_threshold,
+            dark_noise_min_entropy_threshold,
+            dark_noise_contrast_threshold,
         )
         if start_s > 0.005
         else set()
@@ -619,6 +751,10 @@ def classify_removed_areas(
             black_entropy_threshold,
             "Classifying ending interval",
             black_brightness_threshold,
+            dark_noise_entropy_threshold,
+            dark_noise_brightness_threshold,
+            dark_noise_min_entropy_threshold,
+            dark_noise_contrast_threshold,
         )
         if end_s is not None and total - end_s > 0.005
         else set()
@@ -627,7 +763,9 @@ def classify_removed_areas(
 
 
 def format_signal_types(kinds: set[str]) -> str:
-    ordered = [kind for kind in ("BLUE", "BLACK", "STATIC") if kind in kinds]
+    ordered = [
+        kind for kind in ("BLUE", "BLACK", "DARK_NOISE", "STATIC") if kind in kinds
+    ]
     if not ordered:
         return "unclassified"
     if len(ordered) == 1:
@@ -708,6 +846,43 @@ def main(argv: list[str] | None = None) -> int:
         f"(default {DEFAULT_BLACK_BRIGHTNESS_THRESHOLD})",
     )
     parser.add_argument(
+        "--dark-noise-entropy-threshold",
+        type=float,
+        default=DEFAULT_DARK_NOISE_ENTROPY_THRESHOLD,
+        help=(
+            "Upper local-entropy cutoff for DARK_NOISE classification; "
+            "the lower bound is --black-entropy-threshold "
+            f"(default {DEFAULT_DARK_NOISE_ENTROPY_THRESHOLD})"
+        ),
+    )
+    parser.add_argument(
+        "--dark-noise-min-entropy-threshold",
+        type=float,
+        default=DEFAULT_DARK_NOISE_MIN_ENTROPY_THRESHOLD,
+        help=(
+            "Lower local-entropy cutoff for DARK_NOISE classification "
+            f"(default {DEFAULT_DARK_NOISE_MIN_ENTROPY_THRESHOLD})"
+        ),
+    )
+    parser.add_argument(
+        "--dark-noise-brightness-threshold",
+        type=float,
+        default=DEFAULT_DARK_NOISE_BRIGHTNESS_THRESHOLD,
+        help=(
+            "Maximum mean 8-bit BGR intensity for DARK_NOISE classification "
+            f"(default {DEFAULT_DARK_NOISE_BRIGHTNESS_THRESHOLD})"
+        ),
+    )
+    parser.add_argument(
+        "--dark-noise-contrast-threshold",
+        type=float,
+        default=DEFAULT_DARK_NOISE_CONTRAST_THRESHOLD,
+        help=(
+            "Maximum grayscale standard deviation for DARK_NOISE classification "
+            f"(default {DEFAULT_DARK_NOISE_CONTRAST_THRESHOLD})"
+        ),
+    )
+    parser.add_argument(
         "--min-removable-streak-seconds",
         "--min-black-streak-seconds",
         dest="min_removable_streak_seconds",
@@ -719,9 +894,18 @@ def main(argv: list[str] | None = None) -> int:
         "--min-black-streak-seconds name is also accepted",
     )
     parser.add_argument(
+        "--ignore-last-seconds",
+        type=float,
+        default=0.0,
+        metavar="SECONDS",
+        help="Exclude the final interval from trailing detection and discard it "
+        "with the trailing padding (default: 0)",
+    )
+    parser.add_argument(
         "--report-signal-types",
         action="store_true",
-        help="Classify every frame in the removed intervals to report BLUE/BLACK/STATIC "
+        help="Classify every frame in the removed intervals to report BLUE/BLACK/"
+        "DARK_NOISE/STATIC "
         "(slower)",
     )
     parser.add_argument(
@@ -736,8 +920,34 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--black-entropy-threshold must be lower than --noise-entropy-threshold")
     if not 0.0 <= args.black_brightness_threshold <= 255.0:
         parser.error("--black-brightness-threshold must be between 0 and 255")
+    if args.dark_noise_entropy_threshold <= args.black_entropy_threshold:
+        parser.error(
+            "--dark-noise-entropy-threshold must be greater than "
+            "--black-entropy-threshold"
+        )
+    if args.dark_noise_min_entropy_threshold <= args.black_entropy_threshold:
+        parser.error(
+            "--dark-noise-min-entropy-threshold must be greater than "
+            "--black-entropy-threshold"
+        )
+    if args.dark_noise_min_entropy_threshold > args.dark_noise_entropy_threshold:
+        parser.error(
+            "--dark-noise-min-entropy-threshold must not exceed "
+            "--dark-noise-entropy-threshold"
+        )
+    if args.dark_noise_entropy_threshold > args.noise_entropy_threshold:
+        parser.error(
+            "--dark-noise-entropy-threshold must not exceed "
+            "--noise-entropy-threshold"
+        )
+    if not 0.0 <= args.dark_noise_brightness_threshold <= 255.0:
+        parser.error("--dark-noise-brightness-threshold must be between 0 and 255")
+    if args.dark_noise_contrast_threshold < 0.0:
+        parser.error("--dark-noise-contrast-threshold must be non-negative")
     if args.min_removable_streak_seconds < 0.0:
         parser.error("--min-removable-streak-seconds must be non-negative")
+    if args.ignore_last_seconds < 0.0:
+        parser.error("--ignore-last-seconds must be non-negative")
 
     video: Path = args.video
     if not video.is_file():
@@ -755,6 +965,11 @@ def main(argv: list[str] | None = None) -> int:
         args.black_entropy_threshold,
         args.min_removable_streak_seconds,
         args.black_brightness_threshold,
+        args.ignore_last_seconds,
+        args.dark_noise_entropy_threshold,
+        args.dark_noise_brightness_threshold,
+        args.dark_noise_min_entropy_threshold,
+        args.dark_noise_contrast_threshold,
     )
     start_s, end_s = find_keyframe_bounds(video, first_time, last_time)
     import av
@@ -774,6 +989,10 @@ def main(argv: list[str] | None = None) -> int:
                     args.noise_entropy_threshold,
                     args.black_entropy_threshold,
                     black_brightness_threshold=args.black_brightness_threshold,
+                    dark_noise_entropy_threshold=args.dark_noise_entropy_threshold,
+                    dark_noise_min_entropy_threshold=args.dark_noise_min_entropy_threshold,
+                    dark_noise_brightness_threshold=args.dark_noise_brightness_threshold,
+                    dark_noise_contrast_threshold=args.dark_noise_contrast_threshold,
                 )
                 leading_edge_is_confirmed = is_confirmed_removable_window(
                     leading_window_distance
@@ -791,6 +1010,10 @@ def main(argv: list[str] | None = None) -> int:
                 args.black_entropy_threshold,
                 blue_only=True,
                 black_brightness_threshold=args.black_brightness_threshold,
+                dark_noise_entropy_threshold=args.dark_noise_entropy_threshold,
+                dark_noise_min_entropy_threshold=args.dark_noise_min_entropy_threshold,
+                dark_noise_brightness_threshold=args.dark_noise_brightness_threshold,
+                dark_noise_contrast_threshold=args.dark_noise_contrast_threshold,
             )
             leading_edge_is_confirmed = is_confirmed_removable_window(
                 blue_window_distance
@@ -815,6 +1038,10 @@ def main(argv: list[str] | None = None) -> int:
             args.noise_entropy_threshold,
             args.black_entropy_threshold,
             args.black_brightness_threshold,
+            args.dark_noise_entropy_threshold,
+            args.dark_noise_brightness_threshold,
+            args.dark_noise_min_entropy_threshold,
+            args.dark_noise_contrast_threshold,
         )
     else:
         beginning_types = ending_types = None
@@ -855,10 +1082,18 @@ def main(argv: list[str] | None = None) -> int:
         out_first, out_last = video_pts_span(output)
         # Output times are shifted to start near 0; the span must cover the content.
         if out_last - out_first < last_time - first_time - 1e-3:
-            print(f"* ERROR: output video spans {out_last - out_first:.3f}s, shorter than "
-                  f"the content ({last_time - first_time:.3f}s); cut is wrong.", file=sys.stderr)
+            print(
+                f"* ERROR: output video spans "
+                f"{format_time_difference(out_first, out_last)}, shorter than "
+                f"the content ({format_time_difference(first_time, last_time)}); "
+                "cut is wrong.",
+                file=sys.stderr,
+            )
             return 1
-        print(f"* Wrote {output} (video spans {out_last - out_first:.3f}s)")
+        print(
+            f"* Wrote {output} "
+            f"(video spans {format_time_difference(out_first, out_last)})"
+        )
         for inspection_path, inspection_command in inspection_commands:
             inspection_result = _run_ffmpeg(inspection_command)
             if inspection_result != 0:

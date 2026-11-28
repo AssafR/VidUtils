@@ -1,3 +1,4 @@
+import bisect
 import cv2
 import numpy as np
 from scipy.stats import entropy as scipy_entropy
@@ -8,6 +9,59 @@ from datetime import timedelta
 from collections import OrderedDict
 
 RESIZE_DIM_FOR_MSE = (64, 64)  # Resize dimensions for MSE calculation
+
+
+def snap_range_to_keyframes(
+    start_s: float,
+    end_s: float,
+    keyframes: list[float],
+    *,
+    video_duration_s: float | None = None,
+    end_strict: bool = False,
+) -> tuple[float, float | None]:
+    """Expand a time range to surrounding keyframe boundaries."""
+    if not keyframes:
+        raise ValueError("at least one keyframe is required")
+    start_index = bisect.bisect_right(keyframes, start_s) - 1
+    snapped_start_s = keyframes[start_index] if start_index >= 0 else 0.0
+    end_index = (
+        bisect.bisect_right(keyframes, end_s)
+        if end_strict
+        else bisect.bisect_left(keyframes, end_s)
+    )
+    snapped_end_s = (
+        keyframes[end_index]
+        if end_index < len(keyframes)
+        else video_duration_s
+    )
+    if snapped_end_s is not None and snapped_end_s <= snapped_start_s:
+        raise ValueError(
+            "keyframe snapping produced an invalid range: "
+            f"{snapped_start_s} to {snapped_end_s}"
+        )
+    return snapped_start_s, snapped_end_s
+
+
+def snap_ranges_to_keyframes(
+    ranges: list[tuple[float, float]],
+    keyframes: list[float],
+    *,
+    video_duration_s: float,
+) -> list[tuple[float, float]]:
+    """Expand multiple ranges to surrounding keyframe boundaries."""
+    snapped_ranges = [
+        snap_range_to_keyframes(
+            start_s,
+            end_s,
+            keyframes,
+            video_duration_s=video_duration_s,
+        )
+        for start_s, end_s in ranges
+    ]
+    if any(end_s is None for _, end_s in snapped_ranges):
+        raise ValueError("video duration is required after the final keyframe")
+    return [(start_s, end_s) for start_s, end_s in snapped_ranges]
+
 
 class WindowManager:
     def __init__(self, window_name='Frame Window'):
@@ -32,40 +86,100 @@ def mse(image1, image2):
     """Calculate Mean Squared Error between two images."""
     return np.mean((image1.astype(np.float32) - image2.astype(np.float32)) ** 2)
 
-def calculate_mse_between_frames(frame_bgr, ref_img):
-        # Convert frame to grayscale
-        frame_gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
-        # Convert reference to grayscale for comparison
-        ref_gray = cv2.cvtColor(ref_img, cv2.COLOR_BGR2GRAY)
-    
-    # Resize both images to the same size before extracting central region
-        target_shape = ref_gray.shape
-        if frame_gray.shape != target_shape:
-            frame_gray = cv2.resize(frame_gray, (target_shape[1], target_shape[0]))
-        if ref_gray.shape != target_shape:
-            ref_gray = cv2.resize(ref_gray, (target_shape[1], target_shape[0]))
 
-        # Take only the central region of the frame for comparison (optional)
-        h, w = target_shape
-        center_region = frame_gray[h//4:3*h//4, w//4:3*w//4]
-        # Take only the central region of the reference image for comparison (optional)
-        ref_center_region = ref_gray[h//4:3*h//4, w//4:3*w//4]
-        # Take only the central region of the frame for comparison (optional)
-        h, w = frame_gray.shape   
-        center_region = frame_gray[h//4:3*h//4, w//4:3*w//4]
-        # Take only the central region of the reference image for comparison (optional)
-        ref_center_region = ref_gray[h//4:3*h//4, w//4:3*w//4]
+def prepare_mse_comparison_box(image_bgr):
+    """Return the resized central grayscale comparison box."""
+    gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape
+    center_region = gray[h // 4:3 * h // 4, w // 4:3 * w // 4]
+    return cv2.resize(center_region, RESIZE_DIM_FOR_MSE).astype(np.float32)
 
 
-        # Resize both images to a smaller size for faster MSE calculation (optional)
-        frame_gray_small = cv2.resize(center_region, RESIZE_DIM_FOR_MSE)
-        ref_gray_small = cv2.resize(ref_center_region, RESIZE_DIM_FOR_MSE)   
+def calculate_mse_between_comparison_boxes(
+    frame_box,
+    reference_box,
+    *,
+    bounded_normalize_luminance=False,
+    max_luminance_offset=20.0,
+    max_luminance_gain_delta=0.3,
+    min_luminance_correlation=0.85,
+):
+    """Calculate MSE between already prepared grayscale comparison boxes."""
+    if not bounded_normalize_luminance:
+        return float(mse(reference_box, frame_box))
+    if max_luminance_offset < 0 or max_luminance_gain_delta < 0:
+        raise ValueError("luminance correction bounds must be non-negative")
+    if not -1.0 <= min_luminance_correlation <= 1.0:
+        raise ValueError("min_luminance_correlation must be between -1 and 1")
+    frame_values = frame_box.astype(np.float32, copy=False)
+    reference_values = reference_box.astype(np.float32, copy=False)
+    frame_centered = frame_values - np.mean(frame_values)
+    reference_centered = reference_values - np.mean(reference_values)
+    frame_std = float(np.std(frame_values))
+    reference_variance = float(np.mean(reference_centered * reference_centered))
+    if frame_std <= 1e-6 or reference_variance <= 1e-6:
+        return float("inf")
+    correlation = float(
+        np.mean(frame_centered * reference_centered)
+        / (frame_std * np.sqrt(reference_variance))
+    )
+    if correlation < min_luminance_correlation:
+        return float("inf")
+    gain = float(
+        np.clip(
+            np.mean(frame_centered * reference_centered) / reference_variance,
+            1.0 - max_luminance_gain_delta,
+            1.0 + max_luminance_gain_delta,
+        )
+    )
+    offset = float(
+        np.clip(
+            np.mean(frame_values) - gain * np.mean(reference_values),
+            -max_luminance_offset,
+            max_luminance_offset,
+        )
+    )
+    return float(mse(gain * reference_values + offset, frame_values))
 
-        
-        # Calculate MSE
-        mse_value = mse(ref_gray_small, frame_gray_small)
 
-        return mse_value
+def calculate_mse_between_frames(
+    frame_bgr,
+    ref_img,
+    *,
+    normalize_luminance=False,
+    bounded_normalize_luminance=False,
+    max_luminance_offset=20.0,
+    max_luminance_gain_delta=0.3,
+    min_luminance_correlation=0.85,
+):
+        """Calculate center-box grayscale MSE with optional luminance correction."""
+        if bounded_normalize_luminance and normalize_luminance:
+            raise ValueError(
+                "normalize_luminance and bounded_normalize_luminance are exclusive"
+            )
+        if max_luminance_offset < 0 or max_luminance_gain_delta < 0:
+            raise ValueError("luminance correction bounds must be non-negative")
+        if not -1.0 <= min_luminance_correlation <= 1.0:
+            raise ValueError("min_luminance_correlation must be between -1 and 1")
+        frame_box = prepare_mse_comparison_box(frame_bgr)
+        reference_box = prepare_mse_comparison_box(ref_img)
+
+        if normalize_luminance:
+            frame_std = np.std(frame_box)
+            reference_std = np.std(reference_box)
+            frame_box = (frame_box - np.mean(frame_box)) / max(frame_std, 1e-6)
+            reference_box = (
+                reference_box - np.mean(reference_box)
+            ) / max(reference_std, 1e-6)
+            return float(mse(reference_box, frame_box))
+        return calculate_mse_between_comparison_boxes(
+            frame_box,
+            reference_box,
+            bounded_normalize_luminance=bounded_normalize_luminance,
+            max_luminance_offset=max_luminance_offset,
+            max_luminance_gain_delta=max_luminance_gain_delta,
+            min_luminance_correlation=min_luminance_correlation,
+        )
 
 import numpy as np
 
@@ -115,8 +229,12 @@ class EtaTqdm(tqdm):
         super().__init__(*args, **kwargs)
         self._eta_str: str | None = None
         self._user_postfix = OrderedDict()
+        self._eta_enabled = True
 
     def _compute_eta(self):
+        if not self._eta_enabled:
+            self._eta_str = None
+            return
         d = self.format_dict
         n = d.get("n")
         total = d.get("total")
@@ -142,11 +260,34 @@ class EtaTqdm(tqdm):
         self._user_postfix = OrderedDict(ordered_dict, **kwargs)
         return super().set_postfix(self._combined_postfix(), refresh=refresh)
 
-    def __iter__(self):
-        for item in super().__iter__():
-            self._compute_eta()
-            super().set_postfix(self._combined_postfix(), refresh=False)
-            yield item
+    def update(self, n=1):
+        if self.total is not None and n > 0:
+            n = min(n, max(0, self.total - self.n))
+        result = super().update(n)
+        self._compute_eta()
+        super().set_postfix(self._combined_postfix(), refresh=False)
+        return result
+
+    def advance_skipped(self, n, *, refresh=True):
+        """Advance visible progress over work intentionally skipped by seeking."""
+        if n <= 0:
+            return
+        self.n += n
+        self.last_print_n = self.n
+        self.last_print_t = self._time()
+        self.miniters = 1
+        self._eta_str = None
+        self._eta_enabled = False
+        if refresh:
+            self.refresh()
+
+    def close(self):
+        # tqdm treats progress beyond a known total as an unknown-total bar.
+        # Clamp accumulated timestamp updates so numeric bar formats remain valid.
+        if self.total is not None and self.n > self.total:
+            self.n = self.total
+            self.last_print_n = min(self.last_print_n, self.total)
+        return super().close()
 
 def robust_scale_from_baseline(X, n_baseline=1000, eps=1e-9):
     """
@@ -182,4 +323,3 @@ def robust_scale_from_baseline(X, n_baseline=1000, eps=1e-9):
     X_scaled = (X - median) / (iqr + eps)
 
     return X_scaled            
-

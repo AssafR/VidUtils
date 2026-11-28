@@ -6,10 +6,9 @@ from streaming_regime import (
     iter_metrics_with_jump_ratios,
     make_row_regime_break_detector,
 )
-from utils import get_frames_estimate
+from utils import EtaTqdm, get_frames_estimate
 from vidfile_iterator import get_frame_iterator_from_file, get_frames_from_iterator
 import pathlib
-from tqdm import tqdm
 from display_utils import display_thumbnails_from_frames
 from display_utils import display_frame_window_around_index
 
@@ -39,7 +38,7 @@ def locate_noise(video_path):
     # 3) Track the last upward crossing of a jump-ratio threshold on those rows.
     det = make_row_regime_break_detector(threshold=1.5, value_key="lap_jump_ratio", frame_key="frame")
 
-    pbar = tqdm(enriched_rows, total=total_frames, desc="Jump ratio")
+    pbar = EtaTqdm(enriched_rows, total=total_frames, desc="Jump ratio")
     for row in pbar:
         det.consume(row)
         pbar.set_description(f"Frame {row['frame']} - Jump Ratio: {row['lap_jump_ratio']:.3f}")
@@ -72,4 +71,3 @@ if __name__ == "__main__":
     display_frame_window_around_index(sys.argv[1], last_break.index, k=48, thumbs_per_row=12)
 
     # display_frame_window_around_index(sys.argv[1], 270, k=24, thumbs_per_row=10)
-

@@ -404,6 +404,11 @@ def test_describe_removed_areas_can_omit_signal_types(monkeypatch) -> None:
     )
 
 
+def test_format_time_difference_uses_millisecond_hms_format() -> None:
+    assert trim_padding.format_time_difference(1.25, 3662.4846) == "01:01:01.235"
+    assert trim_padding.format_time_difference(0.0, 59.9996) == "00:01:00.000"
+
+
 def test_main_skips_full_signal_classification_by_default(
     tmp_path, monkeypatch
 ) -> None:
