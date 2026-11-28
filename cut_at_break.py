@@ -4,11 +4,16 @@ This is a timestamp-only helper; it does not cut or write video files.
 
 Example:
     uv run cut_at_break.py input.mkv --reference logo.png --skip-ahead 25:30
+    uv run cut_at_break.py input.mkv --reference "reference images/logo*.png" --skip-ahead 25:30
+
+Use double quotes around wildcard patterns in Windows CMD. CMD passes the
+pattern as one argument, and this script expands it to matching files.
 """
 
 from __future__ import annotations
 
 import argparse
+import glob
 import math
 from dataclasses import dataclass
 from pathlib import Path
@@ -415,7 +420,11 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         action="append",
         required=True,
-        help="Reference image to match; repeat for additional images",
+        help=(
+            "Reference image path or wildcard pattern. Repeat for additional "
+            'paths or patterns. Use double quotes around patterns in CMD '
+            '(e.g. --reference "refs\\logo*.png").'
+        ),
     )
     parser.add_argument(
         "--skip-ahead",
@@ -496,8 +505,19 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(
             f"Cut-points file already exists: {cuts_file}; use --overwrite to replace it"
         )
+    references = []
     for reference in args.reference:
-        if not reference.is_file():
+        if reference.is_file():
+            references.append(reference)
+        elif glob.has_magic(str(reference)):
+            matches = sorted(
+                path for name in glob.iglob(str(reference))
+                if (path := Path(name)).is_file()
+            )
+            if not matches:
+                parser.error(f"Reference pattern matched no files: {reference}")
+            references.extend(matches)
+        else:
             parser.error(f"Reference image not found: {reference}")
     if not math.isfinite(args.skip_ahead) or args.skip_ahead <= 0:
         parser.error("--skip-ahead must be greater than zero")
@@ -517,7 +537,7 @@ def main(argv: list[str] | None = None) -> int:
     with cuts_file.open("w", encoding="utf-8") as cuts_output:
         matches = find_reference_matches(
             args.video,
-            args.reference,
+            references,
             skip_ahead_s=args.skip_ahead,
             mse_threshold=args.threshold,
             sample_interval_s=args.sample_interval,

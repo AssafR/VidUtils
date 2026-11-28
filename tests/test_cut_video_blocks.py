@@ -1,10 +1,69 @@
+from contextlib import contextmanager
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import pytest
 
 import cut_video_blocks
 from utils import snap_ranges_to_keyframes
+
+
+def test_targeted_keyframe_seeks_match_full_scan(monkeypatch):
+    timestamps = [0, 10, 20, 30, 40]
+    stream = SimpleNamespace(time_base=1)
+    seeks = []
+
+    def seek(offset, **kwargs):
+        seeks.append(offset)
+
+    def demux(_stream):
+        start = max(time for time in timestamps if time <= seeks[-1])
+        return (
+            SimpleNamespace(pts=time, is_keyframe=True)
+            for time in timestamps if time >= start
+        )
+
+    @contextmanager
+    def open_video(_path):
+        yield SimpleNamespace(
+            streams=SimpleNamespace(video=[stream]), seek=seek, demux=demux
+        )
+
+    monkeypatch.setitem(sys.modules, "av", SimpleNamespace(open=open_video))
+    ranges = [(3, 14), (16, 33), (43, 52)]
+    keyframes = cut_video_blocks.seek_block_keyframes(Path("test.mkv"), ranges, 50)
+    assert snap_ranges_to_keyframes(
+        ranges, keyframes, video_duration_s=50
+    ) == snap_ranges_to_keyframes(ranges, timestamps, video_duration_s=50)
+    assert seeks == [3, 14, 33, 43]
+
+
+@pytest.fixture(autouse=True)
+def mock_keyframe_process(monkeypatch):
+    @contextmanager
+    def popen(command, *, stdout, stderr, text):
+        result = cut_video_blocks.subprocess.run(command, check=False)
+        stderr.write(result.stderr)
+        yield SimpleNamespace(
+            stdout=iter(result.stdout.splitlines()),
+            wait=lambda: result.returncode,
+        )
+
+    monkeypatch.setattr(cut_video_blocks.subprocess, "Popen", popen)
+
+
+def test_keyframe_scan_reports_timestamp_progress(monkeypatch, capsys):
+    def run(command, **kwargs):
+        return SimpleNamespace(returncode=0, stdout="20\n10\n", stderr="")
+
+    monkeypatch.setattr(cut_video_blocks.subprocess, "run", run)
+    monkeypatch.setattr(cut_video_blocks, "monotonic", iter([0, 2, 2, 2]).__next__)
+
+    assert cut_video_blocks.read_video_keyframes(
+        Path("example.mkv"), "ffprobe", video_duration_s=40
+    ) == [10, 20]
+    assert "Scanning keyframes: ~50% (00:00:20 / 00:00:40)" in capsys.readouterr().out
 
 
 def test_read_cut_points_accepts_timestamp_and_legacy_seconds_formats(

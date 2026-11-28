@@ -4,6 +4,22 @@ Example:
     uv run cut_video_blocks.py input.mkv
     uv run cut_video_blocks.py input.mkv --safety 2.5
 
+Safety margin (``--safety DURATION``):
+    Keep extra footage around each cut point. The duration is applied to
+    each edge: a block starts that much earlier and ends that much later.
+    Use non-negative seconds (including fractions), MM:SS, or HH:MM:SS.
+    The default is zero extra padding.
+
+    For example, with cut points at 00:10, 00:20, and 00:30, a safety
+    margin of 2.5 seconds expands the first two blocks to 00:07.500–00:22.500
+    and 00:17.500–00:32.500 before keyframe alignment. Both blocks contain
+    the five seconds around the shared cut point at 00:20, assuming the
+    source extends past 00:32.500.
+
+    Padding is limited by the start and end of the source. The expanded
+    ranges are then aligned outward to keyframes, which can add footage
+    and create overlap even with a zero safety margin.
+
 Output naming:
     For an input named ``recording.mkv``, the first three blocks are written
     beside it as ``recording_00.mkv``, ``recording_01.mkv``, and
@@ -21,6 +37,8 @@ import math
 import shutil
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryFile
+from time import monotonic
 
 from cut_at_break import default_cuts_file_path, parse_duration
 from trim_padding import format_hms
@@ -66,7 +84,7 @@ def build_block_ranges(
     *,
     video_duration_s: float | None = None,
 ) -> list[tuple[float, float]]:
-    """Build adjacent intervals plus the final cut-to-EOF interval."""
+    """Expand cut intervals and the final cut-to-EOF interval by safety_s."""
     if not math.isfinite(safety_s) or safety_s < 0:
         raise ValueError("safety_s must be finite and non-negative")
     if any(
@@ -135,47 +153,132 @@ def read_video_duration(video: Path, ffprobe: str) -> float:
     return duration_s
 
 
-def read_video_keyframes(video: Path, ffprobe: str) -> list[float]:
-    """Read video keyframe timestamps in seconds using FFprobe."""
-    result = subprocess.run(
-        [
-            ffprobe,
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-skip_frame",
-            "nokey",
-            "-show_entries",
-            "frame=best_effort_timestamp_time",
-            "-of",
-            "csv=p=0",
-            "--",
-            str(video),
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
+def seek_block_keyframes(
+    video: Path,
+    block_ranges: list[tuple[float, float]],
+    video_duration_s: float,
+) -> list[float]:
+    """Find the keyframes bracketing each distinct, safety-adjusted boundary."""
+    import av
+
+    targets = sorted(
+        {start_s for start_s, _ in block_ranges}
+        | {end_s for _, end_s in block_ranges if end_s < video_duration_s}
     )
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"ffprobe could not read keyframes from {video}: "
-            f"{result.stderr.strip()}"
-        )
+    keyframes: set[float] = set()
+    with av.open(str(video)) as container:
+        if not container.streams.video:
+            raise RuntimeError("No video stream to seek")
+        stream = container.streams.video[0]
+        if not stream.time_base or stream.time_base <= 0:
+            raise RuntimeError("Video stream has no usable time base")
+
+        bracket: tuple[float, float] | None = None
+        for index, target_s in enumerate(targets, start=1):
+            if bracket is None or not bracket[0] <= target_s <= bracket[1]:
+                container.seek(
+                    math.floor(target_s / float(stream.time_base)),
+                    backward=True,
+                    any_frame=False,
+                    stream=stream,
+                )
+                previous_s = None
+                for packet_index, packet in enumerate(container.demux(stream)):
+                    if packet_index >= 20_000:
+                        raise RuntimeError("Boundary probe exceeded its packet limit")
+                    if not packet.is_keyframe:
+                        continue
+                    if packet.pts is None:
+                        raise RuntimeError("Keyframe packet has no presentation timestamp")
+                    # Match the six-decimal timestamps emitted by the FFprobe scan.
+                    timestamp_s = round(float(packet.pts * stream.time_base), 6)
+                    if previous_s is not None and timestamp_s < previous_s:
+                        raise RuntimeError("Keyframe timestamps are out of order")
+                    if timestamp_s >= target_s:
+                        if previous_s is None and timestamp_s > target_s and target_s != 0:
+                            raise RuntimeError("Seek did not find a keyframe before the boundary")
+                        bracket = (
+                            previous_s if previous_s is not None else target_s,
+                            timestamp_s,
+                        )
+                        keyframes.add(timestamp_s)
+                        if previous_s is not None and previous_s >= 0:
+                            keyframes.add(previous_s)
+                        break
+                    previous_s = timestamp_s
+                else:
+                    if previous_s is None or previous_s < 0:
+                        raise RuntimeError("Seek reached EOF without a usable keyframe")
+                    keyframes.add(previous_s)
+                    bracket = (previous_s, math.inf)
+            print(f"Resolved {index} of {len(targets)} cut boundaries.", flush=True)
+    return sorted(keyframes)
+
+
+def read_video_keyframes(
+    video: Path, ffprobe: str, *, video_duration_s: float | None = None
+) -> list[float]:
+    """Stream FFprobe keyframe timestamps and optionally report scan progress."""
+    command = [
+        ffprobe,
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-skip_frame",
+        "nokey",
+        "-show_entries",
+        "frame=best_effort_timestamp_time",
+        "-of",
+        "csv=p=0",
+        "--",
+        str(video),
+    ]
     keyframes: list[float] = []
-    for line in result.stdout.splitlines():
-        value = line.split(",", maxsplit=1)[0].strip()
-        if not value:
-            continue
-        try:
-            timestamp_s = float(value)
-        except ValueError as error:
+    invalid_value = None
+    furthest_s = 0.0
+    next_update = monotonic() + 1.0
+    # Keep stderr separate without a second pipe that could fill and block FFprobe.
+    with TemporaryFile(mode="w+t") as stderr:
+        with subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=stderr, text=True
+        ) as process:
+            assert process.stdout is not None
+            for line in process.stdout:
+                value = line.split(",", maxsplit=1)[0].strip()
+                if not value:
+                    continue
+                try:
+                    timestamp_s = float(value)
+                except ValueError:
+                    if invalid_value is None:
+                        invalid_value = value
+                    continue
+                if not math.isfinite(timestamp_s) or timestamp_s < 0:
+                    continue
+                keyframes.append(timestamp_s)
+                furthest_s = max(furthest_s, timestamp_s)
+                if video_duration_s is not None and monotonic() >= next_update:
+                    position_s = min(furthest_s, video_duration_s)
+                    percent = min(99, int(100 * position_s / video_duration_s))
+                    print(
+                        f"Scanning keyframes: ~{percent}% "
+                        f"({format_block_time(position_s)} / "
+                        f"{format_block_time(video_duration_s)})",
+                        flush=True,
+                    )
+                    next_update = monotonic() + 1.0
+            returncode = process.wait()
+        if returncode != 0:
+            stderr.seek(0)
             raise RuntimeError(
-                f"ffprobe returned an invalid keyframe timestamp for {video}: "
-                f"{value!r}"
-            ) from error
-        if math.isfinite(timestamp_s) and timestamp_s >= 0:
-            keyframes.append(timestamp_s)
+                f"ffprobe could not read keyframes from {video}: {stderr.read().strip()}"
+            )
+    if invalid_value is not None:
+        raise RuntimeError(
+            f"ffprobe returned an invalid keyframe timestamp for {video}: "
+            f"{invalid_value!r}"
+        )
     if not keyframes:
         raise RuntimeError(f"ffprobe found no video keyframes in {video}")
     return sorted(set(keyframes))
@@ -284,7 +387,13 @@ def main(argv: list[str] | None = None) -> int:
         type=parse_duration,
         default=0.0,
         metavar="DURATION",
-        help="Extend both ends of each block by this amount (seconds, MM:SS, or HH:MM:SS; default 0)",
+        help=(
+            "Start each block earlier and end it later by this amount per edge "
+            "before keyframe alignment. Adjacent blocks overlap by twice the "
+            "margin where source footage is available, and keyframe alignment "
+            "can add more. Use non-negative seconds (including fractions), "
+            "MM:SS, or HH:MM:SS (default: 0)."
+        ),
     )
     parser.add_argument(
         "--overwrite",
@@ -307,6 +416,7 @@ def main(argv: list[str] | None = None) -> int:
         help="First output filename index (default: 0)",
     )
     args = parser.parse_args(argv)
+    started_at = monotonic()
 
     if not args.video.is_file():
         parser.error(f"Source video not found: {args.video}")
@@ -326,18 +436,36 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(str(error))
     if not cut_points:
         parser.error(f"At least one cut point is required in {cuts_file}")
+    print(
+        f"Found {len(cut_points)} cut point{'s' if len(cut_points) != 1 else ''} "
+        f"in {cuts_file}.",
+        flush=True,
+    )
     try:
         block_ranges = build_block_ranges(
             cut_points,
             args.safety,
             video_duration_s=video_duration_s,
         )
-        keyframes = read_video_keyframes(args.video, ffprobe)
-        block_ranges = snap_ranges_to_keyframes(
-            block_ranges,
-            keyframes,
-            video_duration_s=video_duration_s,
-        )
+        print("Block lengths before safety padding and keyframe alignment:")
+        cut_ends = [*cut_points[1:], video_duration_s]
+        for index, (start_s, end_s) in enumerate(zip(cut_points, cut_ends), start=1):
+            print(f"  Block {index}: {format_block_time(end_s - start_s)}")
+        print("Seeking keyframes around cut boundaries...", flush=True)
+        try:
+            keyframes = seek_block_keyframes(args.video, block_ranges, video_duration_s)
+            block_ranges = snap_ranges_to_keyframes(
+                block_ranges, keyframes, video_duration_s=video_duration_s
+            )
+        except (ImportError, OSError, ValueError, RuntimeError) as error:
+            print(f"Targeted keyframe lookup failed ({error}). Scanning source...", flush=True)
+            keyframes = read_video_keyframes(
+                args.video, ffprobe, video_duration_s=video_duration_s
+            )
+            print(f"Keyframe scan complete. Found {len(keyframes)} keyframes.", flush=True)
+            block_ranges = snap_ranges_to_keyframes(
+                block_ranges, keyframes, video_duration_s=video_duration_s
+            )
     except ValueError as error:
         parser.error(str(error))
     except RuntimeError as error:
@@ -371,7 +499,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(str(error))
 
     for index, ((start_s, end_s), output) in enumerate(
-        zip(block_ranges, outputs)
+        zip(block_ranges, outputs), start=1
     ):
         command = build_ffmpeg_command(
             args.video,
@@ -381,23 +509,28 @@ def main(argv: list[str] | None = None) -> int:
             overwrite=args.overwrite,
             aac_adts_filter=aac_adts_filter,
         )
+        label = "Block" if args.dry_run else "Writing block"
         print(
-            f"Block {index:02d}: {format_block_time(start_s)} to "
-            f"{format_block_time(end_s)} -> {output}"
+            f"{label} {index} of {len(outputs)}: {format_block_time(start_s)} to "
+            f"{format_block_time(end_s)} "
+            f"(length {format_block_time(end_s - start_s)}) -> {output}",
+            flush=True,
         )
         if args.dry_run:
             print(subprocess.list2cmdline(command))
             continue
 
-        print(f"Current output: {output}", flush=True)
         result = subprocess.run(command, check=False)
         if result.returncode != 0:
             print(
-                f"FFmpeg failed for block {index:02d} with exit code "
+                f"FFmpeg failed for block {index} of {len(outputs)} with exit code "
                 f"{result.returncode}"
             )
             return result.returncode
 
+    if not args.dry_run:
+        elapsed = format_block_time(monotonic() - started_at)
+        print(f"Finished writing {len(outputs)} block(s) in {elapsed}.")
     return 0
 
 

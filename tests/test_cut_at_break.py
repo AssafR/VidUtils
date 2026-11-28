@@ -111,8 +111,13 @@ def test_main_writes_cut_points_to_custom_path(
 ) -> None:
     video = tmp_path / "source.mkv"
     reference = tmp_path / "reference.png"
+    alternate_reference = tmp_path / "reference-alt.png"
+    literal_reference = tmp_path / "other.png"
     video.touch()
     reference.touch()
+    alternate_reference.touch()
+    literal_reference.touch()
+    (tmp_path / "reference-directory.png").mkdir()
     match = cut_at_break.ReferenceMatch(
         timestamp_s=1745.84,
         reference=reference,
@@ -125,7 +130,8 @@ def test_main_writes_cut_points_to_custom_path(
     )
     custom_cuts_file = tmp_path / "custom-cuts.txt"
 
-    def find_matches(*_args, on_match, **_kwargs):
+    def find_matches(_video, references, *, on_match, **_kwargs):
+        assert references == [alternate_reference, reference, literal_reference]
         on_match(match)
         assert custom_cuts_file.read_text(encoding="utf-8") == "00:29:05.840\n"
         on_match(second_match)
@@ -144,7 +150,9 @@ def test_main_writes_cut_points_to_custom_path(
         [
             str(video),
             "--reference",
-            str(reference),
+            str(tmp_path / "reference*.png"),
+            "--reference",
+            str(literal_reference),
             "--skip-ahead",
             "25:30",
             "--cuts-file",
