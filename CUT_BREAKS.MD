@@ -1,17 +1,25 @@
 # Reference-image break detection
 
-`cut_at_break.py` searches a video for frames that look sufficiently similar
+`locate_breaks.py` searches a video for frames that look sufficiently similar
 to one or more reference images. It reports candidate timestamps and similarity
 scores; it does **not** cut, trim, or write any media.
 
-The first sampled frame that matches any reference is reported. Searching then
-resumes at least the configured skip interval later, and this repeats until the
-video ends or `--max-matches` is reached.
+The first sampled match opens a 30-second window by default. The last match
+in that window is reported, and searching resumes after the configured skip
+interval from that match. Use `--match-window 0` to keep the first hit.
 
 ## Quick start
 
+By default, matching reads the decoded Y (luma) plane directly from supported
+8-bit planar YUV frames. Limited-range luma is expanded to full-range grayscale
+before resizing the central crop. Use `--use-bgr` to reproduce the original
+BGR-derived grayscale scores. Unsupported pixel formats use that path
+automatically. Both BGR paths reuse one PyAV `VideoReformatter` per scan to
+avoid setting up the conversion context for every frame. Direct luma and
+BGR-derived scores can differ slightly near the match threshold.
+
 ```powershell
-uv run .\cut_at_break.py "G:\Manual Recordings\Manual Recordings\בודקת_20261024_01300520.mkv" `
+uv run .\locate_breaks.py "G:\Manual Recordings\Manual Recordings\בודקת_20261024_01300520.mkv" `
   --reference "C:\Users\Assaf\Pictures\vlcsnap-2026-10-24-11h55m04s824.png" `
   --skip-ahead 25:30 `
   --max-matches 3
@@ -28,11 +36,11 @@ nearest millisecond, with no header.
 may be supplied more than once:
 
 ```powershell
-uv run .\cut_at_break.py input.mkv `
+uv run .\locate_breaks.py input.mkv `
   --reference first.png --reference second.png `
   --skip-ahead 25:30 --start-at 1 --threshold 100
-uv run .\cut_at_break.py input.mkv `
-  --reference first.png --skip-ahead 25:30 --cuts-file custom-list.txt
+uv run .\locate_breaks.py input.mkv `
+  --reference first.png --skip-ahead 25:30 --use-bgr --cuts-file custom-list.txt
 ```
 
 The command-line options are:
@@ -44,6 +52,7 @@ The command-line options are:
 | `--skip-ahead` | Required | Minimum interval after a match before comparisons resume. |
 | `--threshold` | `200` | Maximum grayscale MSE for a match. Smaller values require a closer match. |
 | `--sample-interval` | `0.1` seconds | Minimum time between frame comparisons. |
+| `--use-bgr` | Off | Use BGR-derived grayscale with a converter shared across frames. |
 | `--max-pixel-shift` | `0` | Optional shift tolerance. With value `3`, compare every reference at all 16 non-negative vertical/horizontal offsets from `0` through `3`. |
 | `--start-at` | `0` | Earliest stream-relative timestamp to search. For example, `--start-at 1` ignores frames before `00:00:01`. |
 | `--max-matches` | No limit | Stop after this many matches. |
@@ -67,15 +76,19 @@ is specified.
 
 ## Cutting blocks with `cut_video_blocks.py`
 
-Use the source video and its matching `.cuts.txt` file to stream-copy one
-output for every adjacent pair of cut points, plus a final output from the last
-cut point to the end of the source video:
+Use the source video and its matching `.cuts.txt` file to stream-copy blocks
+from the start of the video, through each cut point, to the end:
 
 ```powershell
 uv run .\cut_video_blocks.py "G:\Manual Recordings\Manual Recordings\בודקת_20261024_01300520.mkv"
 uv run .\cut_video_blocks.py input.mkv --safety 2.5
 uv run .\cut_video_blocks.py input.mkv --safety 00:00:02.500 --dry-run
 ```
+
+For example, if `input.cuts.txt` contains only `0:42`, the requested ranges
+are `00:00–00:42` for `input_00.mkv` and `00:42–EOF` for `input_01.mkv`,
+before safety padding and keyframe alignment. If the list starts with
+`00:00`, that entry serves as the starting boundary and creates no extra block.
 
 For the representative recording, the normal command is:
 
@@ -122,7 +135,8 @@ uv run .\cut_video_blocks.py `
 ```
 
 For cut points `CUT_1`, `CUT_2`, and `CUT_3`, the ranges are
-`CUT_1 -> CUT_2`, `CUT_2 -> CUT_3`, and `CUT_3 -> EOF`. `--safety` extends
+`00:00 -> CUT_1`, `CUT_1 -> CUT_2`, `CUT_2 -> CUT_3`, and `CUT_3 -> EOF`.
+An explicit `00:00` entry is used once. `--safety` extends
 both ends of every range: for a margin `S`, adjacent ranges become
 `max(0, CUT_i - S) -> CUT_(i+1) + S`, and the final range becomes
 `max(0, CUT_3 - S) -> EOF + S`. The default margin is zero. The start is
@@ -134,9 +148,8 @@ source video. More precisely, block index `N` is formatted as
 `{video-stem}_{N:02d}.mkv`; by default this gives `_00`, `_01`, ..., `_09`,
 `_10`, and continues with `_100`, `_101`, etc. when necessary. With
 `--start-index 1`, the same blocks begin at `_01`. It requires at least one
-strictly increasing timestamps and creates one block for each adjacent interval
-plus one final block from the last point to EOF. It does not create a block
-before the first point. It accepts the current `HH:MM:SS.sss` timestamp format
+timestamp, and the timestamps must be strictly increasing. It accepts the
+current `HH:MM:SS.sss` timestamp format
 and legacy decimal-seconds entries, including UTF-8 files with a BOM.
 By default, it finds the cut list at `{video-stem}.cuts.txt` beside the source;
 pass `--cuts-file path` to select a different list:
@@ -146,7 +159,7 @@ uv run .\cut_video_blocks.py input.mkv --cuts-file custom-list.txt
 ```
 
 Both scripts call the shared `default_cuts_file_path` helper from
-`cut_at_break.py`, so their automatically derived filename stays consistent.
+`locate_breaks.py`, so their automatically derived filename stays consistent.
 
 `--dry-run` prints every FFmpeg command without running it. Existing block
 outputs are protected by default; pass `--overwrite` to replace them. The
@@ -185,7 +198,7 @@ for this script. It adds only the missing repeated, time-based search
 orchestration; it does **not** introduce a second image loader, image-similarity
 metric, or timestamp formatter.
 
-| Existing code reused | Responsibility in `cut_at_break.py` |
+| Existing code reused | Responsibility in `locate_breaks.py` |
 |---|---|
 | [`save_frame_from_file.py`](./save_frame_from_file.py): `_load_reference_bgr` | Loads each reference once into the BGR representation expected by the existing matcher. |
 | [`utils.py`](./utils.py): `calculate_mse_between_frames` | Performs the established grayscale, center-cropped, resized MSE comparison. |
@@ -256,7 +269,7 @@ horizontally by every independent integer offset in the inclusive range
 For example:
 
 ```powershell
-uv run .\cut_at_break.py input.mkv `
+uv run .\locate_breaks.py input.mkv `
   --reference reference.png `
   --skip-ahead 25:30 `
   --max-pixel-shift 3
@@ -432,7 +445,7 @@ reported timestamps.
   interval, invalid MSE threshold, or non-positive match limit is rejected.
 
 The focused tests for duration parsing, skip behavior, and input validation are
-in [`tests/test_cut_at_break.py`](./tests/test_cut_at_break.py).
+in [`tests/test_locate_breaks.py`](./tests/test_locate_breaks.py).
 
 ## MSE investigation and calibration data
 
@@ -471,7 +484,7 @@ replicated even after the CSV is moved. It also records the expected
 timestamp, actual frame timestamp, signed offset from the expected point,
 ordinary MSE, shift-tolerant MSE, best vertical/horizontal shift, shift
 radius, sampling window, and sample interval. `shifted_mse` uses the same
-non-negative H/W shift grid as `cut_at_break.py`, so the collected values
+non-negative H/W shift grid as `locate_breaks.py`, so the collected values
 match the production statistic. Use `--overwrite` only to start a new dataset;
 otherwise rows are appended and flushed after each row.
 
@@ -482,7 +495,7 @@ The script does not decide the threshold or alter the production matcher.
 ## Decision record
 
 The workflow is intentionally split into timestamp discovery and media
-generation. `cut_at_break.py` only identifies and records candidate cut
+generation. `locate_breaks.py` only identifies and records candidate cut
 timestamps; `cut_video_blocks.py` consumes that list and creates the blocks.
 This allows the timestamps to be reviewed or edited before any output video is
 created.
@@ -495,8 +508,8 @@ created.
 | Skip relative to the reported match | The next search boundary is the match timestamp plus `--skip-ahead`. PyAV seeks toward that boundary; keyframe preroll is ignored for matching. |
 | Keep discovery separate from cutting | The finder never cuts or rewrites video. It writes one timestamp per line and flushes after each match so partial results survive an interrupted scan. |
 | Use a plain, reusable cuts list | Timestamps are `HH:MM:SS.sss` (milliseconds, no header). The finder protects an existing list unless `--overwrite` is given. |
-| Share default list naming | Both scripts call `default_cuts_file_path()` in `cut_at_break.py`. The default is the source video's stem plus `.cuts.txt` in the same directory (for example, `recording.part.mkv` becomes `recording.part.cuts.txt`). `--cuts-file` overrides the path in either script. |
-| Cut listed intervals and the tail | The cutter creates one output for each consecutive pair of timestamps plus a final output from the last timestamp to EOF. It does not implicitly create material before the first timestamp. |
+| Share default list naming | Both scripts call `default_cuts_file_path()` in `locate_breaks.py`. The default is the source video's stem plus `.cuts.txt` in the same directory (for example, `recording.part.mkv` becomes `recording.part.cuts.txt`). `--cuts-file` overrides the path in either script. |
+| Cut the full timeline | The cutter starts at zero, splits at each listed timestamp, and writes a final block through EOF. |
 | Default to stream-copy and no safety expansion | Blocks are not re-encoded. `--safety` defaults to zero; a positive value expands both ends of each interval and the start is clamped to zero. This deliberately permits overlap but does not provide frame-accurate boundaries. |
 | Protect existing files | Existing cut lists and block outputs are not replaced by default. The explicit `--overwrite` option is required to replace them; `--dry-run` lets the block commands be inspected without executing FFmpeg. |
 | Stabilize each output during cutting | The cutter incorporates the remux flags described in the appendix below. It does not run the separate post-remux verification stage from `fix_video_file.ps1`. |
