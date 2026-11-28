@@ -1,4 +1,5 @@
 """Cut consecutive blocks defined by a video's ``.cuts.txt`` file.
+The first block starts at 00:00, even if the cut list starts later.
 
 Example:
     uv run cut_video_blocks.py input.mkv
@@ -11,8 +12,9 @@ Safety margin (``--safety DURATION``):
     The default is zero extra padding.
 
     For example, with cut points at 00:10, 00:20, and 00:30, a safety
-    margin of 2.5 seconds expands the first two blocks to 00:07.500–00:22.500
-    and 00:17.500–00:32.500 before keyframe alignment. Both blocks contain
+    margin of 2.5 seconds expands the blocks starting at 00:10 and 00:20
+    to 00:07.500–00:22.500 and 00:17.500–00:32.500 before keyframe alignment.
+    Both blocks contain
     the five seconds around the shared cut point at 00:20, assuming the
     source extends past 00:32.500.
 
@@ -40,7 +42,7 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from time import monotonic
 
-from cut_at_break import default_cuts_file_path, parse_duration
+from locate_breaks import default_cuts_file_path, parse_duration
 from trim_padding import format_hms
 from utils import snap_ranges_to_keyframes
 
@@ -84,7 +86,7 @@ def build_block_ranges(
     *,
     video_duration_s: float | None = None,
 ) -> list[tuple[float, float]]:
-    """Expand cut intervals and the final cut-to-EOF interval by safety_s."""
+    """Build blocks from zero through the cut points and optional EOF."""
     if not math.isfinite(safety_s) or safety_s < 0:
         raise ValueError("safety_s must be finite and non-negative")
     if any(
@@ -101,9 +103,10 @@ def build_block_ranges(
     if video_duration_s is not None and cut_points and video_duration_s <= cut_points[-1]:
         raise ValueError("video duration must be after the last cut point")
 
+    boundaries = [0.0, *cut_points] if cut_points and cut_points[0] > 0 else cut_points
     ranges = [
         (max(0.0, start_s - safety_s), end_s + safety_s)
-        for start_s, end_s in zip(cut_points, cut_points[1:])
+        for start_s, end_s in zip(boundaries, boundaries[1:])
     ]
     if video_duration_s is not None and cut_points:
         ranges.append(
@@ -448,8 +451,8 @@ def main(argv: list[str] | None = None) -> int:
             video_duration_s=video_duration_s,
         )
         print("Block lengths before safety padding and keyframe alignment:")
-        cut_ends = [*cut_points[1:], video_duration_s]
-        for index, (start_s, end_s) in enumerate(zip(cut_points, cut_ends), start=1):
+        unpadded_ranges = build_block_ranges(cut_points, video_duration_s=video_duration_s)
+        for index, (start_s, end_s) in enumerate(unpadded_ranges, start=1):
             print(f"  Block {index}: {format_block_time(end_s - start_s)}")
         print("Seeking keyframes around cut boundaries...", flush=True)
         try:

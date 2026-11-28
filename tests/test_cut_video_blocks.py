@@ -102,13 +102,20 @@ def test_read_cut_points_rejects_bad_entries(
 def test_build_block_ranges_expands_with_safety_and_clamps_start() -> None:
     assert cut_video_blocks.build_block_ranges(
         [10.0, 20.0, 30.0], safety_s=2.0
-    ) == [(8.0, 22.0), (18.0, 32.0)]
+    ) == [(0.0, 12.0), (8.0, 22.0), (18.0, 32.0)]
     assert cut_video_blocks.build_block_ranges(
         [10.0, 20.0], safety_s=15.0
-    ) == [(0.0, 35.0)]
+    ) == [(0.0, 25.0), (0.0, 35.0)]
     assert cut_video_blocks.build_block_ranges(
         [10.0, 20.0], video_duration_s=40.0
-    ) == [(10.0, 20.0), (20.0, 40.0)]
+    ) == [(0.0, 10.0), (10.0, 20.0), (20.0, 40.0)]
+
+
+@pytest.mark.parametrize("cut_points", [[42.0], [0.0, 42.0]])
+def test_build_block_ranges_includes_video_start(cut_points) -> None:
+    assert cut_video_blocks.build_block_ranges(
+        cut_points, video_duration_s=120.0
+    ) == [(0.0, 42.0), (42.0, 120.0)]
 
 
 def test_snap_block_ranges_to_surrounding_keyframes() -> None:
@@ -204,6 +211,8 @@ def test_main_dry_run_shows_adjacent_blocks_and_safety(
     assert "recording_00.mkv" in output
     assert "recording_01.mkv" in output
     assert "recording_02.mkv" in output
+    assert "recording_03.mkv" in output
+    assert "00:00:00 to 00:00:20" in output
     assert "00:00:00 to 00:00:30" in output
     assert "00:00:10 to 00:00:40" in output
     assert "00:00:20 to 00:00:40" in output
@@ -241,14 +250,15 @@ def test_main_runs_ffmpeg_for_each_block(
         [str(video), "--cuts-file", str(custom_cuts_file)]
     ) == 0
 
-    assert len(commands) == 3
-    assert commands[0][commands[0].index("-ss") + 1] == "10.000000"
+    assert len(commands) == 4
+    assert commands[0][commands[0].index("-ss") + 1] == "0.000000"
     assert commands[0][commands[0].index("-t") + 1] == "10.000000"
     assert commands[0][-1] == str(tmp_path / "recording_00.mkv")
     assert commands[1][-1] == str(tmp_path / "recording_01.mkv")
-    assert commands[2][commands[2].index("-ss") + 1] == "30.000000"
-    assert commands[2][commands[2].index("-t") + 1] == "10.000000"
     assert commands[2][-1] == str(tmp_path / "recording_02.mkv")
+    assert commands[3][commands[3].index("-ss") + 1] == "30.000000"
+    assert commands[3][commands[3].index("-t") + 1] == "10.000000"
+    assert commands[3][-1] == str(tmp_path / "recording_03.mkv")
 
 
 def test_main_supports_one_based_output_indices(

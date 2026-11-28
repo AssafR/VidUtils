@@ -21,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from cut_at_break import parse_duration
+from locate_breaks import parse_duration
 from save_frame_from_file import _load_reference_bgr
 from utils import calculate_mse_between_frames
 

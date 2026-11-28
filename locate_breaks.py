@@ -3,8 +3,8 @@
 This is a timestamp-only helper; it does not cut or write video files.
 
 Example:
-    uv run cut_at_break.py input.mkv --reference logo.png --skip-ahead 25:30
-    uv run cut_at_break.py input.mkv --reference "reference images/logo*.png" --skip-ahead 25:30
+    uv run locate_breaks.py input.mkv --reference logo.png --skip-ahead 25:30
+    uv run locate_breaks.py input.mkv --reference "reference images/logo*.png" --skip-ahead 25:30
 
 Use double quotes around wildcard patterns in Windows CMD. CMD passes the
 pattern as one argument, and this script expands it to matching files.
@@ -19,21 +19,57 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Sequence, TextIO
 
+import cv2
 import numpy as np
 
 from save_frame_from_file import _load_reference_bgr
 from trim_padding import format_hms
 from utils import (
     EtaTqdm,
-    calculate_mse_between_comparison_boxes,
+    RESIZE_DIM_FOR_MSE,
     calculate_mse_between_frames,
     prepare_mse_comparison_box,
 )
 
 DEFAULT_MSE_THRESHOLD = 600.0
 DEFAULT_SAMPLE_INTERVAL_SECONDS = 0.1
+DEFAULT_MATCH_WINDOW_SECONDS = 30.0
 DEFAULT_MAX_PIXEL_SHIFT = 4
 DEFAULT_BOUNDED_NORMALIZE_LUMINANCE = True
+SUPPORTED_LUMA_FORMATS = {
+    "yuv420p", "yuv422p", "yuv444p",
+    "yuvj420p", "yuvj422p", "yuvj444p",
+}
+LIMITED_LUMA_TO_FULL = np.clip(
+    np.rint((np.arange(256) - 16) * (255 / 219)), 0, 255
+).astype(np.uint8)
+
+
+def prepare_video_comparison_box(
+    frame, *, use_bgr: bool = False, reformatter=None
+) -> np.ndarray:
+    """Prefer direct luma, with BGR-derived grayscale available for compatibility."""
+    pixel_format = getattr(getattr(frame, "format", None), "name", None)
+    if use_bgr or pixel_format not in SUPPORTED_LUMA_FORMATS:
+        if reformatter is None:
+            from av.video.reformatter import VideoReformatter
+
+            reformatter = VideoReformatter()
+        bgr_frame = reformatter.reformat(frame, format="bgr24")
+        return prepare_mse_comparison_box(bgr_frame.to_ndarray())
+
+    luma_plane = frame.planes[0]
+    height, width = frame.height, frame.width
+    luma = np.ndarray(
+        (height, width), dtype=np.uint8, buffer=luma_plane,
+        strides=(luma_plane.line_size, 1),
+    )
+    center = luma[height // 4:3 * height // 4, width // 4:3 * width // 4]
+    # FFmpeg uses 1 for limited (MPEG) range and 2 for full (JPEG) range.
+    color_range = frame.color_range
+    if color_range == 1 or (color_range != 2 and not pixel_format.startswith("yuvj")):
+        center = LIMITED_LUMA_TO_FULL[center]
+    return cv2.resize(center, RESIZE_DIM_FOR_MSE).astype(np.float32)
 
 
 def format_clock(seconds: float) -> str:
@@ -119,6 +155,43 @@ def calculate_shift_tolerant_mse(
     )
 
 
+@dataclass
+class PreparedReference:
+    boxes: np.ndarray
+    means: np.ndarray
+    centered: np.ndarray
+    variances: np.ndarray
+
+    @classmethod
+    def from_boxes(cls, boxes: np.ndarray) -> PreparedReference:
+        means = boxes.mean(axis=(1, 2), keepdims=True)
+        centered = boxes - means
+        variances = (centered ** 2).mean(axis=(1, 2), keepdims=True)
+        return cls(boxes, means, centered, variances)
+
+    def minimum_mse(self, frame_box: np.ndarray, normalize_luminance: bool) -> float:
+        if not normalize_luminance:
+            return float(((self.boxes - frame_box) ** 2).mean(axis=(1, 2)).min())
+
+        frame_mean = frame_box.mean()
+        frame_std = frame_box.std()
+        if frame_std <= 1e-6:
+            return math.inf
+        valid_variance = self.variances > 1e-6
+        variance = np.where(valid_variance, self.variances, 1.0)
+        covariance = (self.centered * (frame_box - frame_mean)).mean(
+            axis=(1, 2), keepdims=True
+        )
+        valid = valid_variance & (covariance / (frame_std * np.sqrt(variance)) >= 0.85)
+        if not valid.any():
+            return math.inf
+        mask = valid[:, 0, 0]
+        gain = np.clip(covariance[mask] / variance[mask], 0.7, 1.3)
+        offset = np.clip(frame_mean - gain * self.means[mask], -20.0, 20.0)
+        differences = gain * self.boxes[mask] + offset - frame_box
+        return float((differences ** 2).mean(axis=(1, 2)).min())
+
+
 def parse_duration(value: str) -> float:
     """Parse seconds, MM:SS, or HH:MM:SS into seconds."""
     try:
@@ -151,10 +224,12 @@ def find_reference_matches(
     references: Sequence[Path],
     *,
     skip_ahead_s: float,
+    match_window_s: float = DEFAULT_MATCH_WINDOW_SECONDS,
     mse_threshold: float = DEFAULT_MSE_THRESHOLD,
     sample_interval_s: float = DEFAULT_SAMPLE_INTERVAL_SECONDS,
     max_pixel_shift: int = DEFAULT_MAX_PIXEL_SHIFT,
     bounded_normalize_luminance: bool = DEFAULT_BOUNDED_NORMALIZE_LUMINANCE,
+    use_bgr: bool = False,
     start_at_s: float = 0.0,
     stop_at_s: float | None = None,
     max_matches: int | None = None,
@@ -163,17 +238,19 @@ def find_reference_matches(
         calculate_mse_between_frames
     ),
 ) -> list[ReferenceMatch]:
-    """Return each first sampled match, resuming after ``skip_ahead_s``.
+    """Keep the last sampled match in each fixed window opened by a first hit.
 
     Frames are compared with the existing center-cropped grayscale MSE metric.
-    A match is the first sampled frame whose distance to any reference is at
-    or below ``mse_threshold``. Timestamps are relative to the video stream.
-    ``on_match``, when supplied, is called immediately for each found match.
+    A frame matches if its distance to any reference is at or below the
+    threshold. Timestamps are relative to the video stream. Once a window
+    closes, call ``on_match`` with its selected hit and skip ahead from that hit.
     """
     if not references:
         raise ValueError("at least one reference image is required")
     if not math.isfinite(skip_ahead_s) or skip_ahead_s <= 0:
         raise ValueError("skip_ahead_s must be greater than zero")
+    if not math.isfinite(match_window_s) or match_window_s < 0:
+        raise ValueError("match_window_s must be finite and non-negative")
     if not math.isfinite(mse_threshold) or mse_threshold < 0:
         raise ValueError("mse_threshold must be non-negative")
     if not math.isfinite(sample_interval_s) or sample_interval_s <= 0:
@@ -207,12 +284,19 @@ def find_reference_matches(
                     -max_pixel_shift, max_pixel_shift + 1
                 )
             ]
-            reference_images.append((reference, shifted_boxes))
+            reference_images.append(
+                (reference, PreparedReference.from_boxes(np.stack(shifted_boxes)))
+            )
     else:
         reference_images = [
             (reference, _load_reference_bgr(reference)) for reference in references
         ]
     import av
+    from av.video.reformatter import VideoReformatter
+
+    # A shared converter avoids initializing FFmpeg's conversion context for
+    # every decoded frame when BGR is requested or direct luma is unavailable.
+    reformatter = VideoReformatter()
 
     matches: list[ReferenceMatch] = []
     next_search_s = start_at_s
@@ -241,10 +325,26 @@ def find_reference_matches(
             unit="s",
             bar_format=progress_bar_format(duration_s),
         ) as progress:
+            def record_match(match: ReferenceMatch) -> None:
+                matches.append(match)
+                if on_match is not None:
+                    on_match(match)
+                progress.set_postfix(
+                    now=format_clock(match.timestamp_s),
+                    hits=len(matches),
+                    cut=format_clock(match.timestamp_s),
+                    length=format_clock(
+                        match_interval_seconds(matches[:-1], match.timestamp_s)
+                    ),
+                    refresh=False,
+                )
+
             frames = iter(container.decode(stream))
             seek_to_s: float | None = start_at_s if start_at_s > 0 else None
             seek_target_s: float | None = None
             last_seek_display_s: float | None = None
+            pending_match: ReferenceMatch | None = None
+            window_end_s = 0.0
             while True:
                 if seek_to_s is not None:
                     if duration_s is not None and seek_to_s >= duration_s:
@@ -301,6 +401,17 @@ def find_reference_matches(
                 if stop_at_s is not None and timestamp_s >= stop_at_s:
                     completed_scan = False
                     break
+                if pending_match is not None and timestamp_s > window_end_s:
+                    selected = pending_match
+                    pending_match = None
+                    record_match(selected)
+                    if max_matches is not None and len(matches) >= max_matches:
+                        completed_scan = False
+                        break
+                    next_search_s = selected.timestamp_s + skip_ahead_s
+                    if next_search_s > timestamp_s:
+                        seek_to_s = next_search_s
+                        continue
                 if timestamp_s < next_search_s or timestamp_s < next_sample_s:
                     if (
                         seek_target_s is not None
@@ -349,25 +460,17 @@ def find_reference_matches(
                     ),
                     refresh=False,
                 )
-                image = frame.to_ndarray(format="bgr24")
-                frame_box = (
-                    prepare_mse_comparison_box(image)
-                    if use_prepared_comparison
-                    else None
-                )
+                if use_prepared_comparison:
+                    frame_box = prepare_video_comparison_box(
+                        frame, use_bgr=use_bgr, reformatter=reformatter
+                    )
+                else:
+                    image = frame.to_ndarray(format="bgr24")
                 best_match: tuple[Path, float] | None = None
                 for reference, reference_image in reference_images:
                     if use_prepared_comparison:
-                        assert frame_box is not None
-                        distance = min(
-                            calculate_mse_between_comparison_boxes(
-                                frame_box,
-                                shifted_reference,
-                                bounded_normalize_luminance=(
-                                    bounded_normalize_luminance
-                                ),
-                            )
-                            for shifted_reference in reference_image
+                        distance = reference_image.minimum_mse(
+                            frame_box, bounded_normalize_luminance
                         )
                     else:
                         distance = float(distance_method(image, reference_image))
@@ -382,18 +485,12 @@ def find_reference_matches(
 
                 reference, distance = best_match
                 match = ReferenceMatch(timestamp_s, reference, distance)
-                matches.append(match)
-                if on_match is not None:
-                    on_match(match)
-                progress.set_postfix(
-                    now=format_clock(timestamp_s),
-                    hits=len(matches),
-                    cut=format_clock(timestamp_s),
-                    length=format_clock(
-                        match_interval_seconds(matches[:-1], timestamp_s)
-                    ),
-                    refresh=False,
-                )
+                if match_window_s > 0:
+                    if pending_match is None:
+                        window_end_s = timestamp_s + match_window_s
+                    pending_match = match
+                    continue
+                record_match(match)
                 if max_matches is not None and len(matches) >= max_matches:
                     completed_scan = False
                     break
@@ -401,6 +498,8 @@ def find_reference_matches(
                 next_sample_s = max(next_sample_s, next_search_s)
                 seek_to_s = next_search_s
 
+            if pending_match is not None:
+                record_match(pending_match)
             if duration_s is not None:
                 if completed_scan:
                     progress.update(max(0.0, duration_s - last_progress_s))
@@ -431,7 +530,17 @@ def main(argv: list[str] | None = None) -> int:
         type=parse_duration,
         required=True,
         metavar="DURATION",
-        help="Resume searching at least this long after each match (seconds, MM:SS, or HH:MM:SS)",
+        help="Resume searching at least this long after each selected match (seconds, MM:SS, or HH:MM:SS)",
+    )
+    parser.add_argument(
+        "--match-window",
+        type=parse_duration,
+        default=DEFAULT_MATCH_WINDOW_SECONDS,
+        metavar="DURATION",
+        help=(
+            "Keep the last match within this duration after the first hit "
+            "(seconds, MM:SS, or HH:MM:SS; default 30 seconds; 0 keeps the first hit)"
+        ),
     )
     parser.add_argument(
         "--threshold",
@@ -461,6 +570,14 @@ def main(argv: list[str] | None = None) -> int:
         "--no-bounded-normalize-luminance",
         action="store_true",
         help="Disable bounded luminance normalization in the comparison box",
+    )
+    parser.add_argument(
+        "--use-bgr",
+        action="store_true",
+        help=(
+            "Derive grayscale from BGR using a shared converter. "
+            "By default, use the Y plane directly when supported."
+        ),
     )
     parser.add_argument(
         "--start-at",
@@ -539,12 +656,14 @@ def main(argv: list[str] | None = None) -> int:
             args.video,
             references,
             skip_ahead_s=args.skip_ahead,
+            match_window_s=args.match_window,
             mse_threshold=args.threshold,
             sample_interval_s=args.sample_interval,
             max_pixel_shift=args.max_pixel_shift,
             bounded_normalize_luminance=(
                 not args.no_bounded_normalize_luminance
             ),
+            use_bgr=args.use_bgr,
             start_at_s=args.start_at,
             stop_at_s=args.stop_at,
             max_matches=args.max_matches,

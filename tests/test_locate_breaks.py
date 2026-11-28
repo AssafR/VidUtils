@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import cut_at_break
+import locate_breaks
 from utils import EtaTqdm, calculate_mse_between_frames
 
 
@@ -14,30 +14,30 @@ from utils import EtaTqdm, calculate_mse_between_frames
     [("25:30", 1530.0), ("1:02:03.5", 3723.5), ("12.25", 12.25)],
 )
 def test_parse_duration(value: str, expected: float) -> None:
-    assert cut_at_break.parse_duration(value) == expected
+    assert locate_breaks.parse_duration(value) == expected
 
 
 @pytest.mark.parametrize(
     "value", ["", "1:60", "1:2:60", "-1", "1:2:3:4", "nan", "inf"]
 )
 def test_parse_duration_rejects_invalid_values(value: str) -> None:
-    with pytest.raises(cut_at_break.argparse.ArgumentTypeError):
-        cut_at_break.parse_duration(value)
+    with pytest.raises(locate_breaks.argparse.ArgumentTypeError):
+        locate_breaks.parse_duration(value)
 
 
 def test_format_clock_omits_fractional_seconds() -> None:
-    assert cut_at_break.format_clock(551.6600000000001) == "00:09:12"
+    assert locate_breaks.format_clock(551.6600000000001) == "00:09:12"
 
 
 def test_match_interval_seconds_uses_previous_match_or_video_start() -> None:
     reference = Path("reference.png")
     matches = [
-        cut_at_break.ReferenceMatch(10.0, reference, 1.0),
-        cut_at_break.ReferenceMatch(35.0, reference, 1.0),
+        locate_breaks.ReferenceMatch(10.0, reference, 1.0),
+        locate_breaks.ReferenceMatch(35.0, reference, 1.0),
     ]
 
-    assert cut_at_break.match_interval_seconds(matches[:0], 10.0) == 10.0
-    assert cut_at_break.match_interval_seconds(matches, 50.0) == 15.0
+    assert locate_breaks.match_interval_seconds(matches[:0], 10.0) == 10.0
+    assert locate_breaks.match_interval_seconds(matches, 50.0) == 15.0
 
 
 def test_shift_tolerant_mse_checks_all_vertical_horizontal_offsets() -> None:
@@ -48,10 +48,10 @@ def test_shift_tolerant_mse_checks_all_vertical_horizontal_offsets() -> None:
     def distance(_frame: np.ndarray, shifted_reference: np.ndarray) -> float:
         return 0.0 if shifted_reference[1, 2, 0] == 1 else 10.0
 
-    assert cut_at_break.calculate_shift_tolerant_mse(
+    assert locate_breaks.calculate_shift_tolerant_mse(
         frame, reference, 0, distance_method=distance
     ) == 10.0
-    assert cut_at_break.calculate_shift_tolerant_mse(
+    assert locate_breaks.calculate_shift_tolerant_mse(
         frame, reference, 3, distance_method=distance
     ) == 0.0
 
@@ -64,7 +64,7 @@ def test_shift_tolerant_mse_checks_negative_offsets() -> None:
     def distance(_frame: np.ndarray, shifted_reference: np.ndarray) -> float:
         return 0.0 if shifted_reference[7, 7, 0] == 1 else 10.0
 
-    assert cut_at_break.calculate_shift_tolerant_mse(
+    assert locate_breaks.calculate_shift_tolerant_mse(
         frame, reference, 1, distance_method=distance
     ) == 0.0
 
@@ -93,7 +93,7 @@ def test_bounded_luminance_matching_reduces_brightness_difference() -> None:
     ],
 )
 def test_format_cut_timestamp(seconds: float, expected: str) -> None:
-    assert cut_at_break.format_cut_timestamp(seconds) == expected
+    assert locate_breaks.format_cut_timestamp(seconds) == expected
 
 
 def test_default_cuts_file_path_uses_video_stem_and_directory(
@@ -101,7 +101,7 @@ def test_default_cuts_file_path_uses_video_stem_and_directory(
 ) -> None:
     video = tmp_path / "recording.part.mkv"
 
-    assert cut_at_break.default_cuts_file_path(video) == (
+    assert locate_breaks.default_cuts_file_path(video) == (
         tmp_path / "recording.part.cuts.txt"
     )
 
@@ -118,12 +118,12 @@ def test_main_writes_cut_points_to_custom_path(
     alternate_reference.touch()
     literal_reference.touch()
     (tmp_path / "reference-directory.png").mkdir()
-    match = cut_at_break.ReferenceMatch(
+    match = locate_breaks.ReferenceMatch(
         timestamp_s=1745.84,
         reference=reference,
         distance=181.43,
     )
-    second_match = cut_at_break.ReferenceMatch(
+    second_match = locate_breaks.ReferenceMatch(
         timestamp_s=3428.043,
         reference=reference,
         distance=181.52,
@@ -141,12 +141,12 @@ def test_main_writes_cut_points_to_custom_path(
         return [match, second_match]
 
     monkeypatch.setattr(
-        cut_at_break,
+        locate_breaks,
         "find_reference_matches",
         find_matches,
     )
 
-    assert cut_at_break.main(
+    assert locate_breaks.main(
         [
             str(video),
             "--reference",
@@ -174,12 +174,12 @@ def test_main_creates_empty_cut_file_when_no_matches(
     video.touch()
     reference.touch()
     monkeypatch.setattr(
-        cut_at_break,
+        locate_breaks,
         "find_reference_matches",
         lambda *_args, **_kwargs: [],
     )
 
-    assert cut_at_break.main(
+    assert locate_breaks.main(
         [
             str(video),
             "--reference",
@@ -203,7 +203,7 @@ def test_main_requires_overwrite_for_existing_cuts_file(
     cuts_file.write_text("10.000000\n", encoding="utf-8")
 
     with pytest.raises(SystemExit) as error:
-        cut_at_break.main(
+        locate_breaks.main(
             [
                 str(video),
                 "--reference",
@@ -219,7 +219,7 @@ def test_main_requires_overwrite_for_existing_cuts_file(
 
 
 def test_progress_bar_format_pads_time_to_duration_width() -> None:
-    bar_format = cut_at_break.progress_bar_format(13899.243)
+    bar_format = locate_breaks.progress_bar_format(13899.243)
 
     assert "{percentage:4.1f}%" in bar_format
     assert "{n:05.0f}/{total:05.0f}s" in bar_format
@@ -260,8 +260,9 @@ def test_eta_tqdm_closes_when_progress_overshoots_total() -> None:
     assert "100.0%|100/100" in output.getvalue()
 
 
+@pytest.mark.parametrize("window_options", [{}, {"match_window_s": 0.0}])
 def test_find_reference_matches_skips_forward_from_each_match(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, window_options,
 ) -> None:
     import av
 
@@ -336,14 +337,14 @@ def test_find_reference_matches_skips_forward_from_each_match(
         return progress
 
     monkeypatch.setattr(av, "open", lambda *_: Container())
-    monkeypatch.setattr(cut_at_break, "EtaTqdm", create_progress)
+    monkeypatch.setattr(locate_breaks, "EtaTqdm", create_progress)
     monkeypatch.setattr(
-        cut_at_break,
+        locate_breaks,
         "_load_reference_bgr",
         lambda _path: np.zeros((1, 1, 3), dtype=np.uint8),
     )
     reported_matches = []
-    matches = cut_at_break.find_reference_matches(
+    matches = locate_breaks.find_reference_matches(
         Path("video.mkv"),
         [Path("reference.png")],
         skip_ahead_s=2.0,
@@ -354,7 +355,14 @@ def test_find_reference_matches_skips_forward_from_each_match(
         distance_method=lambda image, _reference: (
             0.0 if image[0, 0, 0] in (0, 5, 8) else 1.0
         ),
+        **window_options,
     )
+
+    if not window_options:
+        assert [match.timestamp_s for match in matches] == [4.0]
+        assert reported_matches == matches
+        assert Container.seek_calls == []
+        return
 
     assert [match.timestamp_s for match in matches] == [0.0, 2.5]
     assert reported_matches == matches
@@ -382,14 +390,14 @@ def test_find_reference_matches_skips_forward_from_each_match(
 
 def test_find_reference_matches_rejects_nonpositive_skip() -> None:
     with pytest.raises(ValueError, match="skip_ahead_s"):
-        cut_at_break.find_reference_matches(
+        locate_breaks.find_reference_matches(
             Path("video.mkv"), [Path("reference.png")], skip_ahead_s=0.0
         )
 
 
 def test_find_reference_matches_rejects_negative_start() -> None:
     with pytest.raises(ValueError, match="start_at_s"):
-        cut_at_break.find_reference_matches(
+        locate_breaks.find_reference_matches(
             Path("video.mkv"),
             [Path("reference.png")],
             skip_ahead_s=1.0,
