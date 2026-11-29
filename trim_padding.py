@@ -460,6 +460,9 @@ def find_content_range(
             window_end = window_start + minimum_streak_seconds
             if window_end > duration_s + window_sample_interval:
                 return 1.0
+            # A seek can return a frame slightly after the requested time.
+            # For that small overrun, check coverage only through EOF.
+            window_end = min(window_end, duration_s)
             window_distance = calculate_removable_window_distance(
                 video_file,
                 window_start,
@@ -657,7 +660,7 @@ def format_hms(seconds: float, precision: int = 2) -> str:
 
 def format_time_difference(start_s: float, end_s: float) -> str:
     """Return the difference between two timestamps as HH:MM:SS.sss."""
-    return format_hms(end_s - start_s, precision=1)
+    return format_hms(end_s - start_s, precision=3)
 
 
 def scan_signal_types(

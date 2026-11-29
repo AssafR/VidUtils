@@ -34,6 +34,7 @@ from utils import (
 DEFAULT_MSE_THRESHOLD = 600.0
 DEFAULT_SAMPLE_INTERVAL_SECONDS = 0.1
 DEFAULT_MATCH_WINDOW_SECONDS = 30.0
+MIN_FINAL_BLOCK_SECONDS = 30.0
 DEFAULT_MAX_PIXEL_SHIFT = 4
 DEFAULT_BOUNDED_NORMALIZE_LUMINANCE = True
 SUPPORTED_LUMA_FORMATS = {
@@ -244,6 +245,7 @@ def find_reference_matches(
     A frame matches if its distance to any reference is at or below the
     threshold. Timestamps are relative to the video stream. Once a window
     closes, call ``on_match`` with its selected hit and skip ahead from that hit.
+    Omit cuts that would leave less than 30 seconds before a known EOF.
     """
     if not references:
         raise ValueError("at least one reference image is required")
@@ -312,10 +314,14 @@ def find_reference_matches(
             stream_duration_s = float(stream.duration * time_base)
             if math.isfinite(stream_duration_s) and stream_duration_s > 0:
                 duration_s = stream_duration_s
-        if duration_s is None and container.duration is not None:
+        end_of_file_s = duration_s
+        if container.duration is not None:
             container_duration_s = float(container.duration) / av.time_base
             if math.isfinite(container_duration_s) and container_duration_s > 0:
-                duration_s = container_duration_s
+                # The block cutter uses container duration for its final block.
+                end_of_file_s = container_duration_s
+                if duration_s is None:
+                    duration_s = container_duration_s
 
         last_progress_s = 0.0
         completed_scan = True
@@ -326,6 +332,9 @@ def find_reference_matches(
             bar_format=progress_bar_format(duration_s),
         ) as progress:
             def record_match(match: ReferenceMatch) -> None:
+                cut_s = round(match.timestamp_s * 1000) / 1000
+                if end_of_file_s is not None and cut_s > end_of_file_s - MIN_FINAL_BLOCK_SECONDS:
+                    return
                 matches.append(match)
                 if on_match is not None:
                     on_match(match)

@@ -7,6 +7,10 @@ scores; it does **not** cut, trim, or write any media.
 The first sampled match opens a 30-second window by default. The last match
 in that window is reported, and searching resumes after the configured skip
 interval from that match. Use `--match-window 0` to keep the first hit.
+If a cut would leave less than 30 seconds before the end of the file, the
+scanner omits that cut so the previous block continues through EOF. A tail
+of exactly 30 seconds is kept. This uses the file's duration even when
+`--stop-at` limits the scan.
 
 ## Quick start
 

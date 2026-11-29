@@ -385,6 +385,42 @@ def test_time_bisection_uses_window_distance_for_every_probe() -> None:
     assert len(window_checks) > 5
 
 
+def test_trailing_probe_clamps_small_seek_overrun_to_eof(monkeypatch) -> None:
+    import av
+    from contextlib import nullcontext
+
+    stream = SimpleNamespace(time_base=0.04, start_time=25, average_rate=25)
+    container = SimpleNamespace(
+        streams=SimpleNamespace(video=[stream]), duration=100 * av.time_base
+    )
+    monkeypatch.setattr(av, "open", lambda *_: nullcontext(container))
+    monkeypatch.setattr(
+        save_frame_from_file, "find_first_dissimilar_frame",
+        lambda *args, **kwargs: (1, None, 1.04),
+    )
+    monkeypatch.setattr(
+        trim_padding, "calculate_removable_signal_distance", lambda *args, **kwargs: 0.0
+    )
+    frame = np.zeros((1, 1, 3), dtype=np.uint8)
+
+    def window(_video, start_s, end_s, *_args, **_kwargs):
+        if start_s == 0:
+            return 1.0
+        assert start_s == pytest.approx(90.44)
+        assert end_s == 100.0
+        return 0.0
+
+    def find_last(*args, known_similar_time, distance_method_at_time, **kwargs):
+        assert known_similar_time == pytest.approx(91.0)
+        assert distance_method_at_time(91.6, frame) == 1.0
+        assert distance_method_at_time(91.44, frame) == 0.0
+        return 80.0, frame
+
+    monkeypatch.setattr(trim_padding, "calculate_removable_window_distance", window)
+    monkeypatch.setattr(save_frame_from_file, "find_last_dissimilar_frame_time", find_last)
+    assert trim_padding.find_content_range(Path("source.ts"), 0.1)[2] == 79.0
+
+
 def test_describe_removed_areas_can_omit_signal_types(monkeypatch) -> None:
     import av
     from contextlib import nullcontext

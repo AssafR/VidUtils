@@ -260,9 +260,12 @@ def test_eta_tqdm_closes_when_progress_overshoots_total() -> None:
     assert "100.0%|100/100" in output.getvalue()
 
 
-@pytest.mark.parametrize("window_options", [{}, {"match_window_s": 0.0}])
+@pytest.mark.parametrize(
+    ("window_options", "file_duration_s", "expected_cuts"),
+    [({}, 34.0, [4.0]), ({}, 33.5, []), ({"match_window_s": 0.0}, 34.0, [0.0, 2.5])],
+)
 def test_find_reference_matches_skips_forward_from_each_match(
-    monkeypatch: pytest.MonkeyPatch, window_options,
+    monkeypatch: pytest.MonkeyPatch, window_options, file_duration_s, expected_cuts,
 ) -> None:
     import av
 
@@ -289,7 +292,7 @@ def test_find_reference_matches_skips_forward_from_each_match(
 
     class Container:
         streams = SimpleNamespace(video=[stream])
-        duration = None
+        duration = round(file_duration_s * av.time_base)
         seek_calls = []
 
         def __enter__(self):
@@ -358,14 +361,12 @@ def test_find_reference_matches_skips_forward_from_each_match(
         **window_options,
     )
 
+    assert [match.timestamp_s for match in matches] == expected_cuts
+    assert reported_matches == matches
     if not window_options:
-        assert [match.timestamp_s for match in matches] == [4.0]
-        assert reported_matches == matches
         assert Container.seek_calls == []
         return
 
-    assert [match.timestamp_s for match in matches] == [0.0, 2.5]
-    assert reported_matches == matches
     assert progress.total == 4.5
     assert progress.n == 2.5
     assert progress.options["desc"] == "Scanning"

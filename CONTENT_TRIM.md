@@ -135,6 +135,14 @@ video sequentially:
    removable tail exists. Bisection then locates the last content frame before
    that confirmed tail.
 
+When a seek lands slightly after the requested time, the trailing probe's
+look-ahead window can extend past EOF. If the overrun is no more than one
+sampling interval, the detector caps the window at EOF and applies the
+usual coverage and 90% checks to that window. Larger overruns are still
+rejected. This prevents missing a valid tail because the detector expected
+frames past the end of the file, as happened with the China Beach Ep57–64
+transport-stream recording.
+
 This places the cut near the start of the confirmed removable tail, not 10
 seconds after it. The trailing search assumes one final removable run;
 multiple separated transitions near EOF can violate its bisection assumption.
