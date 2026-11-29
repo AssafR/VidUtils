@@ -47,6 +47,8 @@ from trim_padding import format_hms
 from utils import snap_ranges_to_keyframes
 
 TS_INPUT_EXTENSIONS = {".ts", ".m2ts", ".mts", ".trp", ".tp", ".vob"}
+MPEG2_MKV_SEEK_PREROLL_S = 3.0
+MPEG2_MKV_CUT_LEAD_S = 0.48
 
 
 def format_block_time(seconds: float) -> str:
@@ -287,17 +289,14 @@ def read_video_keyframes(
     return sorted(set(keyframes))
 
 
-def needs_aac_adts_filter(video: Path, ffprobe: str) -> bool:
-    """Mirror the stabilizer's AAC transport-stream compatibility check."""
-    if video.suffix.lower() not in TS_INPUT_EXTENSIONS:
-        return False
+def read_stream_codec(video: Path, ffprobe: str, selector: str) -> str:
     result = subprocess.run(
         [
             ffprobe,
             "-v",
             "error",
             "-select_streams",
-            "a:0",
+            selector,
             "-show_entries",
             "stream=codec_name",
             "-of",
@@ -311,14 +310,21 @@ def needs_aac_adts_filter(video: Path, ffprobe: str) -> bool:
     )
     if result.returncode != 0:
         raise RuntimeError(
-            f"ffprobe could not inspect the first audio stream of {video}: "
+            f"ffprobe could not inspect stream {selector} of {video}: "
             f"{result.stderr.strip()}"
         )
-    first_audio_codec = next(
+    return next(
         (line.strip().lower() for line in result.stdout.splitlines() if line.strip()),
         "",
     )
-    return first_audio_codec == "aac"
+
+
+def needs_aac_adts_filter(video: Path, ffprobe: str) -> bool:
+    """Mirror the stabilizer's AAC transport-stream compatibility check."""
+    return (
+        video.suffix.lower() in TS_INPUT_EXTENSIONS
+        and read_stream_codec(video, ffprobe, "a:0") == "aac"
+    )
 
 
 def build_ffmpeg_command(
@@ -329,10 +335,25 @@ def build_ffmpeg_command(
     *,
     overwrite: bool,
     aac_adts_filter: bool = False,
+    dts_preroll: bool = False,
 ) -> list[str]:
     """Build a stream-copy segment command with the attached stabilizer flags."""
     if start_s < 0 or end_s <= start_s:
         raise ValueError("block range must satisfy 0 <= start_s < end_s")
+
+    input_start_s = start_s
+    output_limits = []
+    if dts_preroll and start_s > 0:
+        # Read earlier packets so FFmpeg can reconstruct DTS across the MPEG-2
+        # GOP boundary. The early output threshold leaves room for stream copy
+        # to choose a keyframe without dropping the intended opening footage.
+        input_start_s = max(0.0, start_s - MPEG2_MKV_SEEK_PREROLL_S)
+        output_start_s = max(0.0, start_s - MPEG2_MKV_CUT_LEAD_S)
+        output_limits = [
+            "-ss", f"{output_start_s - input_start_s:.6f}",
+            "-t", f"{end_s - output_start_s:.6f}",
+        ]
+    input_limits = [] if output_limits else ["-t", f"{end_s - start_s:.6f}"]
 
     command = [
         "ffmpeg",
@@ -342,9 +363,8 @@ def build_ffmpeg_command(
         "-stats",
         "-y" if overwrite else "-n",
         "-ss",
-        f"{start_s:.6f}",
-        "-t",
-        f"{end_s - start_s:.6f}",
+        f"{input_start_s:.6f}",
+        *input_limits,
         "-fflags",
         "+genpts",
         "-err_detect",
@@ -357,6 +377,7 @@ def build_ffmpeg_command(
         "-copy_unknown",
         "-i",
         str(video),
+        *output_limits,
         "-map",
         "0",
         "-map_metadata",
@@ -397,6 +418,11 @@ def main(argv: list[str] | None = None) -> int:
             "can add more. Use non-negative seconds (including fractions), "
             "MM:SS, or HH:MM:SS (default: 0)."
         ),
+    )
+    parser.add_argument(
+        "--no-dts-preroll",
+        action="store_true",
+        help="Disable the early seek used to reduce DTS warnings on MPEG-2 MKV cuts",
     )
     parser.add_argument(
         "--overwrite",
@@ -493,10 +519,11 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     try:
-        aac_adts_filter = (
-            needs_aac_adts_filter(args.video, ffprobe)
-            if ffprobe is not None
-            else False
+        aac_adts_filter = needs_aac_adts_filter(args.video, ffprobe)
+        dts_preroll = (
+            not args.no_dts_preroll
+            and args.video.suffix.lower() == ".mkv"
+            and read_stream_codec(args.video, ffprobe, "v:0") == "mpeg2video"
         )
     except RuntimeError as error:
         parser.error(str(error))
@@ -511,10 +538,11 @@ def main(argv: list[str] | None = None) -> int:
             end_s,
             overwrite=args.overwrite,
             aac_adts_filter=aac_adts_filter,
+            dts_preroll=dts_preroll,
         )
         label = "Block" if args.dry_run else "Writing block"
         print(
-            f"{label} {index} of {len(outputs)}: {format_block_time(start_s)} to "
+            f"\n{label} {index} of {len(outputs)}: {format_block_time(start_s)} to "
             f"{format_block_time(end_s)} "
             f"(length {format_block_time(end_s - start_s)}) -> {output}",
             flush=True,

@@ -179,6 +179,24 @@ def test_build_ffmpeg_command_includes_stream_copy_stabilization_options() -> No
     assert command[-1] == "source_00.mkv"
 
 
+def test_mpeg2_preroll_preserves_requested_end_and_skips_zero_start() -> None:
+    source = Path("source.mkv")
+    output = Path("block.mkv")
+    command = cut_video_blocks.build_ffmpeg_command(
+        source, output, 2519.48, 2529.48, overwrite=False, dts_preroll=True
+    )
+    assert command[command.index("-ss") + 1] == "2516.480000"
+    input_index = command.index("-i")
+    assert command[input_index + 2:input_index + 6] == [
+        "-ss", "2.520000", "-t", "10.480000",
+    ]
+    first = cut_video_blocks.build_ffmpeg_command(
+        source, output, 0, 10, overwrite=False, dts_preroll=True
+    )
+    assert first.count("-ss") == 1
+    assert first[first.index("-t") + 1] == "10.000000"
+
+
 def test_main_dry_run_shows_adjacent_blocks_and_safety(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:

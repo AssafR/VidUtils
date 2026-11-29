@@ -14,6 +14,7 @@ uv run trim_padding.py tests\data\trailing-keyframe-overlap.mkv --noise-entropy-
 uv run trim_padding.py tests\data\trailing-keyframe-overlap.mkv --black-entropy-threshold 1.9 --dry-run
 uv run trim_padding.py tests\data\trailing-keyframe-overlap.mkv --black-brightness-threshold 5 --dry-run
 uv run trim_padding.py tests\data\trailing-keyframe-overlap.mkv --min-removable-streak-seconds 10 --dry-run
+uv run trim_padding.py tests\data\trailing-keyframe-overlap.mkv --ignore-last-seconds 10 --dry-run
 uv run trim_padding.py tests\data\trailing-keyframe-overlap.mkv --report-signal-types --dry-run
 ```
 
@@ -47,8 +48,16 @@ without creating any files.
   is `4.5`. The older `is_proper_frame_params` heuristic uses `5.0`; the
   trimming threshold is intentionally more sensitive.
   Raise the cutoff to be more selective; lower it to classify more frames as static.
-- **Combined rule:** a frame is removable if either rule matches. The same
-  per-frame rule applies to blue, black-proxy, and static signals. An edge is
+- **Dark noise:** a dim, textured frame is labeled `DARK_NOISE` when its mean
+  intensity is at or below `--dark-noise-brightness-threshold` (default `40`)
+  and its entropy lies between `--dark-noise-min-entropy-threshold` (default
+  `2.8`) and `--dark-noise-entropy-threshold` (default `4.0`). This targets
+  low-level recording noise without lowering the general static threshold. It
+  also requires grayscale spatial standard deviation at or below
+  `--dark-noise-contrast-threshold` (default `15`), distinguishing relatively
+  uniform noise from a dark scene with substantial structure.
+- **Combined rule:** a frame is removable if any of the blue, black, static, or
+  dark-noise rules matches. An edge is
   removed only after it passes the sustained-window check below.
 
 ### Sustained edge check and reporting
@@ -130,6 +139,20 @@ This places the cut near the start of the confirmed removable tail, not 10
 seconds after it. The trailing search assumes one final removable run;
 multiple separated transitions near EOF can violate its bisection assumption.
 
+If a short burst of genuine content follows an otherwise removable tail, use
+`--ignore-last-seconds SECONDS` to explicitly discard that final interval too.
+The option moves the upper bound of the trailing search earlier by the given
+number of seconds. For example:
+
+```
+uv run trim_padding.py input.mkv --ignore-last-seconds 10 --dry-run
+```
+
+This can find and remove a long blue/static interval that ends shortly before
+the file, but it also removes the ignored final seconds. It is intentionally
+opt-in; without the option, the default behavior preserves that content and
+does not treat an interior removable interval as a final padding run.
+
 By default, the script reports removable time ranges without labeling every
 frame. Add `--report-signal-types` to scan the removed intervals and report
 BLUE, BLACK, STATIC, or combinations. This optional scan can be slow on long
@@ -158,17 +181,47 @@ is 0–8 bits. A flat residual has entropy near 0; a residual whose values are
 spread across many bins has higher entropy. The current script classifies a
 frame as high-entropy static when `H >= 4.5` by default. It classifies a
 non-blue frame as `BLACK` only when `H <= 1.9` and mean BGR intensity is at
-most 5 on the 0–255 scale.
+most 5 on the 0–255 scale. Dark noise uses the separate range
+`2.8 <= H <= 4.0` and mean intensity at most 40 by default.
 
 This is a useful signal, not a semantic guarantee that a frame is snow.
 Fine texture, film grain, detailed foliage, text, or compression artifacts can
 also raise local entropy. Conversely, heavily blurred, denoised, or low-bitrate
-static may score below the cutoff. Blue, high-entropy static, and the low-entropy black proxy are classified
-per-frame. A signal must also pass the 10-second sustained-window rule before
+static may score below the cutoff. Blue, high-entropy static, low-entropy black,
+and bounded dark-noise signals are classified per-frame. A signal must also pass
+the 10-second sustained-window rule before
 an edge is removed. The black entropy and brightness limits can be adjusted
 independently with `--black-entropy-threshold` and
-`--black-brightness-threshold`. Adjust `--min-removable-streak-seconds` for
-sources where edge signals typically last longer or shorter.
+`--black-brightness-threshold`. Dark-noise bounds can be adjusted with
+`--dark-noise-min-entropy-threshold`, `--dark-noise-entropy-threshold`, and
+`--dark-noise-brightness-threshold`, and
+`--dark-noise-contrast-threshold`. Adjust `--min-removable-streak-seconds`
+for sources where edge signals typically last longer or shorter.
+
+### `locate_breaks.py`
+
+Find and report recurring timestamps where video frames resemble one or more
+reference images. This script only reports timestamps; it never cuts or writes
+video files. It compares the central grayscale box from each frame and
+reference. Because the reference images are captured through VLC, bounded
+luminance normalization is enabled by default: a capped brightness/contrast
+correction is applied only to the resized comparison box, and a minimum
+structural-correlation check rejects unrelated frames. Use
+`--no-bounded-normalize-luminance` to restore raw MSE matching.
+
+```
+uv run locate_breaks.py input.mkv --reference logo.png --skip-ahead 25:30
+uv run locate_breaks.py input.mkv --reference logo.png --reference slate.png --skip-ahead 25:30 --max-matches 2
+```
+
+`--skip-ahead` accepts seconds, `MM:SS`, or `HH:MM:SS`; the next search starts
+no earlier than that duration after each match. The default sampling interval
+is 0.1 seconds. With bounded normalization, `--threshold` is the corrected-box
+MSE threshold (default `600`); lower values require closer matches. The
+normalization gain is capped at ±30%, the brightness offset at ±20 intensity
+levels, and the structural correlation must be at least `0.85`. These settings
+are source-dependent, so review the printed scores and adjust the threshold if
+the search misses a known reference frame or reports a false match.
 
 Entropy scores depend on the clip, resolution, encoding, and decoder; the
 default cutoff is not a universal calibration value. Use the runnable sample
@@ -247,8 +300,13 @@ uv run pytest tests\test_streaming_regime.py -q
    the long middle sequentially.
 4. **Snap and cut.** `find_keyframe_bounds` inspects packets and selects nearby
    keyframe bounds. FFmpeg then stream-copies with
-   `-map 0 -map_metadata 0 -map_chapters 0 -c copy`. `-ss` uses the detected
-   boundary time, and `-t` is calculated from the seek point to the end bound.
+   `-map 0 -map_metadata 0 -map_chapters 0 -c copy`. The input `-ss` uses the
+   keyframe-aligned `start_s` boundary, and `-t` is calculated from that same
+   boundary to the end bound. Cutting at a keyframe avoids beginning the
+   copied packet sequence in the middle of a GOP, which prevents the common
+   non-monotonic DTS warning caused by mid-GOP stream copying. `-avoid_negative_ts
+   make_zero` shifts the copied timestamps toward zero; it does not regenerate
+   timestamps, so malformed source timestamps may still require re-encoding.
 5. **Validate and report.** The output video span (`video_pts_span`) is checked
    against the detected content span; validation failure exits with an error.
    By default, the script reports interval times. `--report-signal-types`
