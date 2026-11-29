@@ -180,6 +180,29 @@ neighboring output blocks overlap by a few frames. The safety margin adds
 additional deliberate overlap; neither mechanism makes stream-copy cuts
 frame-accurate.
 
+**Blocks starting at 00:00 read from the beginning of the input.**
+The cutter omits input `-ss` when the seek would be zero, including when
+preroll for a later block reaches the beginning. It still limits the
+block to its requested duration. An explicit `-ss 0` can trigger FFmpeg's
+seek path even though the requested position is the start of the file.
+On the China Beach MPEG-2 MKV, a 10-second copy with `-ss 0` reported two
+backward decode timestamp (DTS) warnings. The same copy with that option
+removed produced neither warning. This also applies when
+`--no-dts-preroll` is specified.
+
+For MPEG-2 video in MKV, cuts after time zero use up to 3 seconds of input
+preroll. The output trim is requested 480 ms before the aligned start, with
+the duration extended to keep the requested end. This gives FFmpeg earlier
+packets to reconstruct decode timestamps (DTS). The actual stream-copy
+start depends on keyframe placement. Use `--no-dts-preroll` to disable it.
+
+On short samples from Angel 11 blocks 2 and 3, seeking directly reproduced
+two backward-DTS warnings. Preroll with the 480 ms lead eliminated both
+warnings and preserved the intended opening video frame. Packet checks
+found no backward or repeated DTS in either stream. Audio and video had
+the same timestamp shift relative to the source, with 480 ms of audio
+before the first video frame. These results are specific to those samples.
+
 Each FFmpeg command also applies the triage-remux structure used by the
 attached `fix_video_file.ps1` workflow: regenerate missing timestamps with
 `-fflags +genpts`, tolerate decode errors during demux with
@@ -546,7 +569,8 @@ the form expected by the output container. The filter is not added for other
 extensions or codecs. If the required probe fails, the cutter reports an
 error rather than silently assuming a codec.
 
-The command also uses `-ss` and `-t` to select the block, and `-n` by default
+The command uses `-ss` when a seek is needed and `-t` to limit the block,
+and `-n` by default
 to refuse replacing an output (`-y` is used when `--overwrite` is set).
 Because `-c copy` does not re-encode frames, seeking and segment boundaries
 remain constrained by packet/keyframe placement and can include nearby media

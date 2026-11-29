@@ -193,7 +193,7 @@ def test_mpeg2_preroll_preserves_requested_end_and_skips_zero_start() -> None:
     first = cut_video_blocks.build_ffmpeg_command(
         source, output, 0, 10, overwrite=False, dts_preroll=True
     )
-    assert first.count("-ss") == 1
+    assert "-ss" not in first
     assert first[first.index("-t") + 1] == "10.000000"
 
 
@@ -269,7 +269,7 @@ def test_main_runs_ffmpeg_for_each_block(
     ) == 0
 
     assert len(commands) == 4
-    assert commands[0][commands[0].index("-ss") + 1] == "0.000000"
+    assert "-ss" not in commands[0]
     assert commands[0][commands[0].index("-t") + 1] == "10.000000"
     assert commands[0][-1] == str(tmp_path / "recording_00.mkv")
     assert commands[1][-1] == str(tmp_path / "recording_01.mkv")

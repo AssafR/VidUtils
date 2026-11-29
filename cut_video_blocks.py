@@ -353,6 +353,10 @@ def build_ffmpeg_command(
             "-ss", f"{output_start_s - input_start_s:.6f}",
             "-t", f"{end_s - output_start_s:.6f}",
         ]
+    # An explicit -ss 0 still seeks. On the China Beach MPEG-2 MKV, that
+    # lost the first packet's correct DTS and caused two backward jumps.
+    # Read from the beginning whenever the input seek would be zero.
+    input_seek = ["-ss", f"{input_start_s:.6f}"] if input_start_s > 0 else []
     input_limits = [] if output_limits else ["-t", f"{end_s - start_s:.6f}"]
 
     command = [
@@ -362,8 +366,7 @@ def build_ffmpeg_command(
         "warning",
         "-stats",
         "-y" if overwrite else "-n",
-        "-ss",
-        f"{input_start_s:.6f}",
+        *input_seek,
         *input_limits,
         "-fflags",
         "+genpts",
