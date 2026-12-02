@@ -1,5 +1,28 @@
 # Reference-image break detection
 
+Use `--reference-order adaptive` to check the historically most-used third of
+references first, plus any references that have already produced a cut in this
+video. Each finalized cut immediately increments its reference's usage count
+in `.locate-breaks-stats.json` beside the video. Concurrent scans wait on the
+same sibling `.lock` file before updating the counts. Use `--reference-stats PATH` to share
+counts across video directories or to collect counts in exact mode.
+
+Adaptive mode checks the cold tier only when the best hot score exceeds the
+acceptance cutoff. This cutoff defaults to `--threshold`. Set
+`--hot-accept-threshold` lower to also check the cold tier on borderline hits.
+The default `--reference-order exact` picks the lowest MSE across all references.
+Adaptive mode can report a different reference and MSE for the same cut.
+Use `--profile` to print cumulative function timings for either mode.
+
+Add `--reference-dedup-threshold 0` to collapse identical comparison crops
+and zero-MSE equivalents before scanning. A higher cutoff also merges near
+duplicates. Each discarded reference must match its retained representative
+in both directions, using the scan's shift and luminance settings. Input
+order determines which reference survives. The original images stay on disk.
+When usage tracking is enabled, the discarded reference's count is moved
+to the retained reference before ranking the hot tier. This transfer persists
+even if a later run uses a different reference order or cutoff.
+
 `locate_breaks.py` searches a video for frames that look sufficiently similar
 to one or more reference images. It reports candidate timestamps and similarity
 scores; it does **not** cut, trim, or write any media.

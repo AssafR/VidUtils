@@ -13,8 +13,14 @@ pattern as one argument, and this script expands it to matching files.
 from __future__ import annotations
 
 import argparse
+import cProfile
 import glob
+import json
 import math
+import os
+import tempfile
+import time
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Sequence, TextIO
@@ -111,6 +117,74 @@ class ReferenceMatch:
     distance: float
 
 
+@contextmanager
+def lock_reference_stats(path: Path):
+    # Keep this file in place so every process locks the same file even when
+    # the JSON file is atomically replaced.
+    with path.with_name(path.name + ".lock").open("a+b") as lock:
+        if os.name == "nt":
+            import errno
+            import msvcrt
+
+            while True:
+                try:
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as error:
+                    if error.errno != errno.EACCES:
+                        raise
+                    time.sleep(0.05)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def read_reference_stats(path: Path) -> dict[str, int]:
+    try:
+        with path.open(encoding="utf-8") as source:
+            counts = json.load(source)
+    except FileNotFoundError:
+        return {}
+    if not isinstance(counts, dict) or any(
+        type(count) is not int or count < 0 for count in counts.values()
+    ):
+        raise ValueError(f"Invalid reference usage counts in {path}")
+    return counts
+
+
+def update_reference_stats(
+    path: Path, *, increment: str | None = None,
+    merges: Sequence[tuple[str, str]] = (),
+) -> dict[str, int]:
+    with lock_reference_stats(path):
+        counts = read_reference_stats(path)
+        changed = increment is not None
+        if increment is not None:
+            counts[increment] = counts.get(increment, 0) + 1
+        for duplicate, retained in merges:
+            if duplicate != retained and duplicate in counts:
+                counts[retained] = counts.get(retained, 0) + counts.pop(duplicate)
+                changed = True
+        if not changed:
+            return counts
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, delete=False
+        ) as output:
+            temp_path = Path(output.name)
+            try:
+                json.dump(counts, output, indent=2)
+                output.write("\n")
+                output.close()
+                temp_path.replace(path)
+            finally:
+                output.close()
+                temp_path.unlink(missing_ok=True)
+        return counts
+
+
 def write_cut_point(output: TextIO, match: ReferenceMatch) -> None:
     """Write and flush one millisecond-precision cut timestamp."""
     output.write(f"{format_cut_timestamp(match.timestamp_s)}\n")
@@ -193,6 +267,15 @@ class PreparedReference:
         return float((differences ** 2).mean(axis=(1, 2)).min())
 
 
+def prepare_reference(path: Path, max_pixel_shift: int) -> PreparedReference:
+    box = prepare_mse_comparison_box(_load_reference_bgr(path))
+    shifts = range(-max_pixel_shift, max_pixel_shift + 1)
+    return PreparedReference.from_boxes(np.stack([
+        np.roll(box, shift=(row, col), axis=(0, 1))
+        for row in shifts for col in shifts
+    ]))
+
+
 def parse_duration(value: str) -> float:
     """Parse seconds, MM:SS, or HH:MM:SS into seconds."""
     try:
@@ -235,6 +318,9 @@ def find_reference_matches(
     stop_at_s: float | None = None,
     max_matches: int | None = None,
     on_match: Callable[[ReferenceMatch], None] | None = None,
+    reference_order: str = "exact",
+    hot_accept_threshold: float | None = None,
+    reference_stats: Path | None = None,
     distance_method: Callable[[np.ndarray, np.ndarray], float] = (
         calculate_mse_between_frames
     ),
@@ -255,6 +341,14 @@ def find_reference_matches(
         raise ValueError("match_window_s must be finite and non-negative")
     if not math.isfinite(mse_threshold) or mse_threshold < 0:
         raise ValueError("mse_threshold must be non-negative")
+    if reference_order not in ("exact", "adaptive"):
+        raise ValueError("reference_order must be exact or adaptive")
+    if hot_accept_threshold is not None and (
+        reference_order != "adaptive" or not 0 <= hot_accept_threshold <= mse_threshold
+    ):
+        raise ValueError("hot_accept_threshold requires adaptive order and must be between zero and the MSE threshold")
+    if hot_accept_threshold is None:
+        hot_accept_threshold = mse_threshold
     if not math.isfinite(sample_interval_s) or sample_interval_s <= 0:
         raise ValueError("sample_interval_s must be greater than zero")
     if max_pixel_shift < 0:
@@ -270,25 +364,10 @@ def find_reference_matches(
 
     use_prepared_comparison = distance_method is calculate_mse_between_frames
     if use_prepared_comparison:
-        reference_images = []
-        for reference in references:
-            reference_box = prepare_mse_comparison_box(
-                _load_reference_bgr(reference)
-            )
-            shifted_boxes = [
-                np.roll(
-                    reference_box,
-                    shift=(vertical_shift, horizontal_shift),
-                    axis=(0, 1),
-                )
-                for vertical_shift in range(-max_pixel_shift, max_pixel_shift + 1)
-                for horizontal_shift in range(
-                    -max_pixel_shift, max_pixel_shift + 1
-                )
-            ]
-            reference_images.append(
-                (reference, PreparedReference.from_boxes(np.stack(shifted_boxes)))
-            )
+        reference_images = [
+            (reference, prepare_reference(reference, max_pixel_shift))
+            for reference in references
+        ]
     else:
         reference_images = [
             (reference, _load_reference_bgr(reference)) for reference in references
@@ -304,6 +383,20 @@ def find_reference_matches(
     next_search_s = start_at_s
     next_sample_s = start_at_s
     with av.open(str(video)) as container:
+        keys = (
+            {reference: str(reference.resolve()) for reference in references}
+            if reference_stats is not None else {}
+        )
+        hot_indices: list[int] = []
+        cold_indices = list(range(len(reference_images)))
+        counts = {}
+        if reference_stats is not None and reference_order == "adaptive":
+            counts = update_reference_stats(reference_stats)
+        if reference_order == "adaptive":
+            ranked = sorted(cold_indices, key=lambda i: -counts.get(keys.get(references[i]), 0))
+            hot_indices = ranked[:math.ceil(len(ranked) / 3)]
+            hot_set = set(hot_indices)
+            cold_indices = [i for i in cold_indices if i not in hot_set]
         stream = container.streams.video[0]
         if stream.time_base is None:
             raise ValueError("video stream has no time base")
@@ -331,11 +424,17 @@ def find_reference_matches(
             unit="s",
             bar_format=progress_bar_format(duration_s),
         ) as progress:
-            def record_match(match: ReferenceMatch) -> None:
+            def record_match(match: ReferenceMatch, reference_index: int) -> None:
                 cut_s = round(match.timestamp_s * 1000) / 1000
                 if end_of_file_s is not None and cut_s > end_of_file_s - MIN_FINAL_BLOCK_SECONDS:
                     return
                 matches.append(match)
+                if reference_stats is not None:
+                    update_reference_stats(reference_stats, increment=keys[match.reference])
+                if reference_order == "adaptive":
+                    tier = hot_indices if reference_index in hot_indices else cold_indices
+                    tier.remove(reference_index)
+                    hot_indices.insert(0, reference_index)
                 if on_match is not None:
                     on_match(match)
                 progress.set_postfix(
@@ -353,6 +452,7 @@ def find_reference_matches(
             seek_target_s: float | None = None
             last_seek_display_s: float | None = None
             pending_match: ReferenceMatch | None = None
+            pending_index = 0
             window_end_s = 0.0
             while True:
                 if seek_to_s is not None:
@@ -413,7 +513,7 @@ def find_reference_matches(
                 if pending_match is not None and timestamp_s > window_end_s:
                     selected = pending_match
                     pending_match = None
-                    record_match(selected)
+                    record_match(selected, pending_index)
                     if max_matches is not None and len(matches) >= max_matches:
                         completed_scan = False
                         break
@@ -475,31 +575,37 @@ def find_reference_matches(
                     )
                 else:
                     image = frame.to_ndarray(format="bgr24")
-                best_match: tuple[Path, float] | None = None
-                for reference, reference_image in reference_images:
-                    if use_prepared_comparison:
-                        distance = reference_image.minimum_mse(
-                            frame_box, bounded_normalize_luminance
-                        )
-                    else:
-                        distance = float(distance_method(image, reference_image))
-                    if distance <= mse_threshold and (
-                        best_match is None or distance < best_match[1]
-                    ):
-                        best_match = (reference, distance)
+                best_match: tuple[float, int] | None = None
+                for indices in (hot_indices, cold_indices):
+                    for index in indices:
+                        _, reference_image = reference_images[index]
+                        if use_prepared_comparison:
+                            distance = reference_image.minimum_mse(
+                                frame_box, bounded_normalize_luminance
+                            )
+                        else:
+                            distance = float(distance_method(image, reference_image))
+                        candidate = (distance, index)
+                        if distance <= mse_threshold and (
+                            best_match is None or candidate < best_match
+                        ):
+                            best_match = candidate
+                    if best_match is not None and best_match[0] <= hot_accept_threshold:
+                        break
 
                 next_sample_s = timestamp_s + sample_interval_s
                 if best_match is None:
                     continue
 
-                reference, distance = best_match
-                match = ReferenceMatch(timestamp_s, reference, distance)
+                distance, reference_index = best_match
+                match = ReferenceMatch(timestamp_s, references[reference_index], distance)
                 if match_window_s > 0:
                     if pending_match is None:
                         window_end_s = timestamp_s + match_window_s
                     pending_match = match
+                    pending_index = reference_index
                     continue
-                record_match(match)
+                record_match(match, reference_index)
                 if max_matches is not None and len(matches) >= max_matches:
                     completed_scan = False
                     break
@@ -508,7 +614,7 @@ def find_reference_matches(
                 seek_to_s = next_search_s
 
             if pending_match is not None:
-                record_match(pending_match)
+                record_match(pending_match, pending_index)
             if duration_s is not None:
                 if completed_scan:
                     progress.update(max(0.0, duration_s - last_progress_s))
@@ -622,6 +728,14 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="Cut-points output path (default: {video-stem}.cuts.txt beside the video)",
     )
+    parser.add_argument("--reference-order", choices=("exact", "adaptive"), default="exact",
+                        help="Exact scores every reference. Adaptive checks frequent and current-video winners first.")
+    parser.add_argument("--hot-accept-threshold", type=float,
+                        help="Adaptive MSE cutoff for skipping the cold tier (default: --threshold).")
+    parser.add_argument("--reference-stats", type=Path,
+                        help="JSON usage file (adaptive default: .locate-breaks-stats.json beside the video).")
+    parser.add_argument("--profile", action="store_true",
+                        help="Print the 20 most expensive functions by cumulative time.")
     args = parser.parse_args(argv)
 
     if not args.video.is_file():
@@ -649,6 +763,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--skip-ahead must be greater than zero")
     if not math.isfinite(args.threshold) or args.threshold < 0:
         parser.error("--threshold must be non-negative")
+    if args.hot_accept_threshold is not None and (
+        args.reference_order != "adaptive"
+        or not 0 <= args.hot_accept_threshold <= args.threshold
+    ):
+        parser.error("--hot-accept-threshold requires adaptive order and a value between zero and --threshold")
     if not math.isfinite(args.sample_interval) or args.sample_interval <= 0:
         parser.error("--sample-interval must be greater than zero")
     if args.max_pixel_shift < 0:
@@ -660,10 +779,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.max_matches is not None and args.max_matches <= 0:
         parser.error("--max-matches must be greater than zero")
 
-    with cuts_file.open("w", encoding="utf-8") as cuts_output:
+    profile = cProfile.Profile() if args.profile else None
+    with cuts_file.open("w", encoding="utf-8") as cuts_output, (
+        profile if profile is not None else nullcontext()
+    ):
         matches = find_reference_matches(
             args.video,
             references,
+            reference_order=args.reference_order,
+            hot_accept_threshold=args.hot_accept_threshold,
+            reference_stats=args.reference_stats if args.reference_stats is not None else (
+                args.video.with_name(".locate-breaks-stats.json")
+                if args.reference_order == "adaptive" else None
+            ),
             skip_ahead_s=args.skip_ahead,
             match_window_s=args.match_window,
             mse_threshold=args.threshold,
@@ -678,6 +806,10 @@ def main(argv: list[str] | None = None) -> int:
             max_matches=args.max_matches,
             on_match=lambda match: write_cut_point(cuts_output, match),
         )
+    if profile is not None:
+        import pstats
+
+        pstats.Stats(profile).strip_dirs().sort_stats("cumulative").print_stats(20)
     print(f"Cut points written to: {cuts_file}")
     if not matches:
         print("No matching frames found.")

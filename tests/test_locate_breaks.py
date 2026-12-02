@@ -264,8 +264,10 @@ def test_eta_tqdm_closes_when_progress_overshoots_total() -> None:
     ("window_options", "file_duration_s", "expected_cuts"),
     [({}, 34.0, [4.0]), ({}, 33.5, []), ({"match_window_s": 0.0}, 34.0, [0.0, 2.5])],
 )
+@pytest.mark.parametrize("reference_order", ["exact", "adaptive"])
 def test_find_reference_matches_skips_forward_from_each_match(
-    monkeypatch: pytest.MonkeyPatch, window_options, file_duration_s, expected_cuts,
+    monkeypatch: pytest.MonkeyPatch, tmp_path, window_options, file_duration_s,
+    expected_cuts, reference_order,
 ) -> None:
     import av
 
@@ -341,28 +343,38 @@ def test_find_reference_matches_skips_forward_from_each_match(
 
     monkeypatch.setattr(av, "open", lambda *_: Container())
     monkeypatch.setattr(locate_breaks, "EtaTqdm", create_progress)
+    references = [Path("first.png"), Path("second.png"), Path("reference.png")]
     monkeypatch.setattr(
         locate_breaks,
         "_load_reference_bgr",
-        lambda _path: np.zeros((1, 1, 3), dtype=np.uint8),
+        lambda path: np.full((1, 1, 3), references.index(path), dtype=np.uint8),
     )
     reported_matches = []
+    stats_path = tmp_path / "stats.json"
     matches = locate_breaks.find_reference_matches(
         Path("video.mkv"),
-        [Path("reference.png")],
+        references,
         skip_ahead_s=2.0,
         mse_threshold=0.5,
         sample_interval_s=0.5,
         max_matches=2,
         on_match=reported_matches.append,
-        distance_method=lambda image, _reference: (
-            0.0 if image[0, 0, 0] in (0, 5, 8) else 1.0
+        reference_order=reference_order,
+        reference_stats=stats_path,
+        distance_method=lambda image, reference: (
+            0.0 if reference[0, 0, 0] == 2 and image[0, 0, 0] in (0, 5, 8)
+            else 1.0
         ),
         **window_options,
     )
 
     assert [match.timestamp_s for match in matches] == expected_cuts
     assert reported_matches == matches
+    assert all(match.reference == references[2] for match in matches)
+    counts = locate_breaks.read_reference_stats(stats_path)
+    assert counts == (
+        {str(references[2].resolve()): len(expected_cuts)} if expected_cuts else {}
+    )
     if not window_options:
         assert Container.seek_calls == []
         return
