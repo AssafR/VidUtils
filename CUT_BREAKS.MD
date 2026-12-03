@@ -14,14 +14,14 @@ The default `--reference-order exact` picks the lowest MSE across all references
 Adaptive mode can report a different reference and MSE for the same cut.
 Use `--profile` to print cumulative function timings for either mode.
 
-Add `--reference-dedup-threshold 0` to collapse identical comparison crops
-and zero-MSE equivalents before scanning. A higher cutoff also merges near
-duplicates. Each discarded reference must match its retained representative
-in both directions, using the scan's shift and luminance settings. Input
-order determines which reference survives. The original images stay on disk.
-When usage tracking is enabled, the discarded reference's count is moved
-to the retained reference before ranking the hot tier. This transfer persists
-even if a later run uses a different reference order or cutoff.
+Run `uv run deduplicate_references.py --reference "refs\*.png"` to preview
+duplicates before scanning. The default threshold matches the video scanner.
+The preview checks all unique pairs. Use the same shift and luminance
+settings as the video scan. Each duplicate must match its retained
+representative in both directions. The first reference in input order survives.
+Add `--delete` to permanently remove the listed duplicates. Pass the scan's
+`--reference-stats PATH` to transfer each deleted reference's count to its
+survivor. Stop scans sharing these files before running the deletion.
 
 `locate_breaks.py` searches a video for frames that look sufficiently similar
 to one or more reference images. It reports candidate timestamps and similarity

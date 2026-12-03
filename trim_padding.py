@@ -6,8 +6,9 @@ Usage:
 
 Writes ``{input}_trimmed.mkv`` next to the input. Removed beginning and ending
 areas are also saved as ``{input}_begin.mkv`` and ``{input}_end.mkv`` when
-present. All streams are kept (``-map 0``) and copied without re-encoding
-(fast).
+present. All video, audio, and subtitle streams are copied without
+re-encoding (fast). Auxiliary data and attachment streams are excluded
+to improve output-container compatibility.
 
 Cuts are snapped OUTWARD to keyframes so informative content is preserved;
 some removable padding may remain:
@@ -201,7 +202,12 @@ def calculate_removable_window_distance(
         )
         frame_tolerance = max(1.5 / frame_rate, sample_interval)
         if start_s > 0.0:
-            target_pts = round((start_s + origin) / time_base)
+            # MPEG-TS seeks can land on the next keyframe even with
+            # ``backward=True``. Seek one sampling interval early so the
+            # decoded window still covers its requested start.
+            target_pts = round(
+                (max(0.0, start_s - sample_interval) + origin) / time_base
+            )
             container.seek(target_pts, backward=True, any_frame=False, stream=stream)
         for frame in container.decode(stream):
             if frame.pts is None:
@@ -575,8 +581,13 @@ def build_ffmpeg_command(
         "-y" if overwrite else "-n",
         "-ss", f"{start_s:.6f}",
         *duration_args,
+        "-fflags", "+genpts",
         "-i", str(video_file),
-        "-map", "0", "-map_metadata", "0", "-map_chapters", "0",
+        "-map", "0:v?",
+        "-map", "0:a?",
+        "-map", "0:s?",
+        "-map_metadata", "0",
+        "-map_chapters", "0",
         "-c", "copy",
         "-avoid_negative_ts", "make_zero",
         str(output_file),
@@ -1071,10 +1082,10 @@ def main(argv: list[str] | None = None) -> int:
     if output.resolve() in inspection_paths:
         parser.error("--output must not use a *_begin.mkv or *_end.mkv inspection filename")
 
-    print(f"* {' '.join(command)}")
+    print(f"* {subprocess.list2cmdline(command)}")
     for inspection_path, inspection_command in inspection_commands:
         print(f"** Inspection clip {inspection_path}:")
-        print(f"** {' '.join(inspection_command)}")
+        print(f"** {subprocess.list2cmdline(inspection_command)}")
     if args.dry_run:
         return 0
 

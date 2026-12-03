@@ -44,6 +44,9 @@ BLUE_VIDEO_PATH = Path(__file__).with_name("vid_with_blue_HD.mp4")
 BLUE_DISTANCE_THRESHOLD = 0.6
 NOISE_VIDEO_PATH = Path(__file__).parent / "artifacts" / "vid_with_noise.mkv"
 NOISE_AT_END_PATH = Path(__file__).parent / "artifacts" / "vid_noise_at_end.mkv"
+STTNG_NOISE_TAIL_PATH = (
+    Path(__file__).parent.parent / "data" / "sttng-angelone-noise-tail.mkv"
+)
 DARK_TRANSITION_VIDEO_PATH = (
     Path(__file__).parent / "data" / "dark-transition-boundary.mkv"
 )
@@ -720,6 +723,20 @@ def test_noise_at_end_video_uses_default_cutoff() -> None:
     )
     assert beginning == set()
     assert ending == {"STATIC"}
+
+
+@pytest.mark.skipif(
+    not STTNG_NOISE_TAIL_PATH.is_file(),
+    reason="data/sttng-angelone-noise-tail.mkv is not available",
+)
+def test_sttng_noise_tail_survives_eof_seek_overrun() -> None:
+    first_no, first_time, last_time = find_content_range(
+        STTNG_NOISE_TAIL_PATH, DEFAULT_BLUE_THRESHOLD
+    )
+
+    assert first_no == 0
+    assert first_time == pytest.approx(0.0, abs=0.04)
+    assert last_time == pytest.approx(117.0, abs=0.2)
 
 
 def test_trailing_cut_preserves_content_until_actual_darkness() -> None:
