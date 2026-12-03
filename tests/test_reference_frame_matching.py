@@ -42,6 +42,12 @@ from vidfile_iterator import get_frame_iterator_from_file
 
 BLUE_VIDEO_PATH = Path(__file__).with_name("vid_with_blue_HD.mp4")
 BLUE_DISTANCE_THRESHOLD = 0.6
+ALMOST_BLUE_OVERLAY_IMAGE_PATH = (
+    Path(__file__).parent.parent / "data" / "ds9-almost-blue-overlay.png"
+)
+ALMOST_BLUE_OVERLAY_VIDEO_PATH = (
+    Path(__file__).parent.parent / "data" / "ds9-almost-blue-overlay-compressed.mkv"
+)
 NOISE_VIDEO_PATH = Path(__file__).parent / "artifacts" / "vid_with_noise.mkv"
 NOISE_AT_END_PATH = Path(__file__).parent / "artifacts" / "vid_noise_at_end.mkv"
 STTNG_NOISE_TAIL_PATH = (
@@ -183,10 +189,13 @@ def test_calculate_blue_screen_distance_measures_non_blue_pixel_fraction() -> No
     blue = np.full((10, 10, 3), (255, 0, 0), dtype=np.uint8)
     mixed = blue.copy()
     mixed[:5] = (0, 0, 255)
+    blue_with_white_overlay = blue.copy()
+    blue_with_white_overlay[:1] = (255, 255, 255)
     no_blue = np.full((10, 10, 3), (0, 0, 255), dtype=np.uint8)
 
     assert calculate_blue_screen_distance(blue) == 0.0
     assert calculate_blue_screen_distance(mixed) == 0.5
+    assert calculate_blue_screen_distance(blue_with_white_overlay) == 0.0
     assert calculate_blue_screen_distance(no_blue) == 1.0
 
 
@@ -204,6 +213,25 @@ def test_default_blue_threshold_requires_a_high_blue_pixel_fraction() -> None:
     assert classify_signal_types(
         near_solid_blue, DEFAULT_BLUE_THRESHOLD, 10.0, -1.0
     ) == {"BLUE"}
+
+
+def test_almost_blue_image_with_white_overlay_matches_blue_threshold() -> None:
+    image = cv2.imread(str(ALMOST_BLUE_OVERLAY_IMAGE_PATH))
+    assert image is not None
+    assert calculate_blue_screen_distance(image) <= DEFAULT_BLUE_THRESHOLD
+
+
+def test_compressed_almost_blue_video_remains_blue() -> None:
+    import av
+
+    with av.open(str(ALMOST_BLUE_OVERLAY_VIDEO_PATH)) as container:
+        distances = [
+            calculate_blue_screen_distance(frame.to_ndarray(format="bgr24"))
+            for frame in container.decode(video=0)
+        ]
+
+    assert distances
+    assert max(distances) <= DEFAULT_BLUE_THRESHOLD
 
 
 def test_removable_signal_classifier_recognizes_blue_static_black_and_content() -> None:

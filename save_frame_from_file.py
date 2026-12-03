@@ -15,6 +15,9 @@ from utils import calculate_mse_between_frames, _compute_entropy, EtaTqdm
 RESIZE_DIM_FOR_MSE = (64, 64)  # Resize dimensions for MSE calculation
 BLUE_HSV_LOWER = np.array([90, 70, 40], dtype=np.uint8)
 BLUE_HSV_UPPER = np.array([130, 255, 255], dtype=np.uint8)
+# White lettering is ignored only when the frame already has a strongly blue
+# background; gray/dark footage must remain part of the distance calculation.
+BLUE_BACKGROUND_FRACTION_FOR_WHITE_OVERLAY = 0.85
 
 # Weights for ``combined_entropy`` in CSV / ``find_last_proper_video_frame`` (must match each other).
 FRAME_METRICS_COMBINED_LOCAL_WEIGHT = 0.7
@@ -45,15 +48,27 @@ def calculate_temporal_entropy(current_gray, previous_gray):
 def calculate_blue_screen_distance(
     frame_bgr: np.ndarray, _reference_bgr: np.ndarray | None = None
 ) -> float:
-    """Return the fraction of pixels not recognized as blue (0 = all blue, 1 = no blue).
+    """Return the fraction not recognized as blue, ignoring white overlays.
 
     The blue range is defined in OpenCV HSV coordinates. Saturation and value
-    minimums exclude gray and very dark pixels from counting as blue.
+    minimums exclude very dark pixels from counting as blue. Bright,
+    low-saturation pixels are ignored as white overlays, allowing lettering
+    over a blue screen without allowing a gray or white frame with a small
+    blue region to match.
     """
     frame_hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
     blue_mask = cv2.inRange(frame_hsv, BLUE_HSV_LOWER, BLUE_HSV_UPPER)
     blue_fraction = np.count_nonzero(blue_mask) / blue_mask.size
-    return float(1.0 - blue_fraction)
+    white_overlay_mask = (
+        (frame_hsv[:, :, 1] < BLUE_HSV_LOWER[1])
+        & (frame_hsv[:, :, 2] >= 180)
+    )
+    if blue_fraction < BLUE_BACKGROUND_FRACTION_FOR_WHITE_OVERLAY:
+        return float(1.0 - blue_fraction)
+    compared_pixels = blue_mask.size - np.count_nonzero(white_overlay_mask)
+    if compared_pixels == 0:
+        return 1.0
+    return float(1.0 - np.count_nonzero(blue_mask) / compared_pixels)
 
 def calculate_edge_density(gray, threshold=50):
     """Calculate the proportion of edges/high-frequency content in the frame."""

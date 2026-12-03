@@ -32,11 +32,16 @@ without creating any files.
 
 ### How blue and static are classified
 
-- **Blue:** `calculate_blue_screen_distance` returns the fraction of pixels not
-  recognized as blue by the HSV mask. The default `--threshold 0.1` means at
-  least 90% of pixels must match the blue mask for a frame to be treated as
-  blue/removable. Raising the threshold is more permissive and can mistake
-  blue-toned footage for a blue screen.
+- **Blue:** `calculate_blue_screen_distance` first converts the frame to HSV
+  and counts pixels inside the blue range (`H=90..130`, `S>=70`, `V>=40`).
+  Normally it returns `1 - blue_fraction`, where the fraction uses every
+  pixel. If at least 85% of the full frame is already recognized as blue, it
+  treats bright low-saturation pixels (`S<70`, `V>=180`) as white-overlay
+  pixels and excludes them from the denominator. This handles slates with
+  white lettering while keeping gray, dark, and blue-toned footage subject to
+  the normal non-blue penalty. The default `--threshold 0.1` requires at
+  least 90% of the compared pixels to match blue; raising the threshold is
+  more permissive and can mistake blue-toned footage for a blue screen.
 - **Black screen:** a frame that is not classified as blue is labeled `BLACK`
   only when both its local entropy is at or below
   `--black-entropy-threshold` (default `1.9`) and its mean 8-bit BGR intensity
@@ -402,6 +407,13 @@ recording. It contains ordinary footage followed by a high-entropy noise tail
 near 02:47:57. The regression verifies that an EOF keyframe-seek overrun does
 not cause the default trailing-streak search to miss that tail.
 
+The tracked `data/ds9-almost-blue-overlay.png` image and
+`data/ds9-almost-blue-overlay-compressed.mkv` clip show a blue slate with
+white VLC lettering over part of the frame. The video is a two-second,
+same-resolution (720x576) excerpt from 03:24:31–03:24:33, recompressed at CRF
+35 to keep the regression fixture small. The regression verifies that all
+decoded frames remain classified as blue despite the white overlay.
+
 ### Reproducing a trailing-cut comparison
 
 Run this PowerShell sequence from the repository root to create the sample
@@ -445,7 +457,11 @@ were removed, rather than merely appearing in the inspection clip.
   assumption), `on_probe(time_s, distance)` callback, and an optional
   time-aware distance callback for window-based checks. Returns `(None, None)`
   when there is no content after the known frame.
-- `calculate_blue_screen_distance`: distance = 1 - blue fraction (HSV), default threshold 0.1.
+- `calculate_blue_screen_distance`: HSV blue-pixel distance with a guarded
+  white-overlay exception. The exception activates only when at least 85% of
+  the complete frame is blue, then ignores bright low-saturation lettering;
+  this prevents white text from disqualifying an otherwise blue slate without
+  turning gray footage into a blue match. The default threshold is 0.1.
 
 Run the tests for these frame-matching APIs with:
 
