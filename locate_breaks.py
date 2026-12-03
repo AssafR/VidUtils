@@ -43,6 +43,7 @@ DEFAULT_MATCH_WINDOW_SECONDS = 30.0
 MIN_FINAL_BLOCK_SECONDS = 30.0
 DEFAULT_MAX_PIXEL_SHIFT = 4
 DEFAULT_BOUNDED_NORMALIZE_LUMINANCE = True
+MIN_LUMINANCE_CORRELATION = 0.85
 SUPPORTED_LUMA_FORMATS = {
     "yuv420p", "yuv422p", "yuv444p",
     "yuvj420p", "yuvj422p", "yuvj444p",
@@ -230,6 +231,18 @@ def calculate_shift_tolerant_mse(
     )
 
 
+@dataclass(frozen=True)
+class FrameLuminanceStats:
+    mean: np.floating
+    std: np.floating
+    centered: np.ndarray
+
+    @classmethod
+    def from_box(cls, box: np.ndarray) -> FrameLuminanceStats:
+        mean = box.mean()
+        return cls(mean, box.std(), box - mean)
+
+
 @dataclass
 class PreparedReference:
     boxes: np.ndarray
@@ -244,27 +257,65 @@ class PreparedReference:
         variances = (centered ** 2).mean(axis=(1, 2), keepdims=True)
         return cls(boxes, means, centered, variances)
 
-    def minimum_mse(self, frame_box: np.ndarray, normalize_luminance: bool) -> float:
+    def minimum_mse(
+        self, frame_box: np.ndarray, normalize_luminance: bool, *,
+        frame_stats: FrameLuminanceStats | None = None,
+    ) -> float:
         if not normalize_luminance:
             return float(((self.boxes - frame_box) ** 2).mean(axis=(1, 2)).min())
 
-        frame_mean = frame_box.mean()
-        frame_std = frame_box.std()
-        if frame_std <= 1e-6:
+        if frame_stats is None:
+            frame_stats = FrameLuminanceStats.from_box(frame_box)
+        if frame_stats.std <= 1e-6:
             return math.inf
         valid_variance = self.variances > 1e-6
         variance = np.where(valid_variance, self.variances, 1.0)
-        covariance = (self.centered * (frame_box - frame_mean)).mean(
+        covariance = (self.centered * frame_stats.centered).mean(
             axis=(1, 2), keepdims=True
         )
-        valid = valid_variance & (covariance / (frame_std * np.sqrt(variance)) >= 0.85)
+        valid = valid_variance & (
+            covariance / (frame_stats.std * np.sqrt(variance)) >= MIN_LUMINANCE_CORRELATION
+        )
         if not valid.any():
             return math.inf
         mask = valid[:, 0, 0]
         gain = np.clip(covariance[mask] / variance[mask], 0.7, 1.3)
-        offset = np.clip(frame_mean - gain * self.means[mask], -20.0, 20.0)
+        offset = np.clip(frame_stats.mean - gain * self.means[mask], -20.0, 20.0)
         differences = gain * self.boxes[mask] + offset - frame_box
         return float((differences ** 2).mean(axis=(1, 2)).min())
+
+
+@dataclass(frozen=True)
+class ReferenceCorrelationBatch:
+    indices: tuple[int, ...]
+    centered: np.ndarray
+    std: np.ndarray
+    valid_variance: np.ndarray
+
+    @classmethod
+    def from_references(
+        cls, indices: Sequence[int],
+        reference_images: Sequence[tuple[Path, PreparedReference]],
+    ) -> ReferenceCorrelationBatch:
+        prepared = [reference_images[index][1] for index in indices]
+        variances = np.stack([ref.variances.ravel() for ref in prepared])
+        return cls(
+            tuple(indices),
+            np.stack([ref.centered.reshape(len(ref.boxes), -1) for ref in prepared]),
+            np.sqrt(variances),
+            variances > 1e-6,
+        )
+
+    def candidates(self, stats: FrameLuminanceStats) -> list[int]:
+        if stats.std <= 1e-6:
+            return []
+        # Leave room for float32 accumulation differences. The scalar scorer
+        # makes the final decision, including for shifts near the cutoff.
+        cutoff = MIN_LUMINANCE_CORRELATION - 0.001
+        pixels = stats.centered.ravel()
+        covariance = np.einsum("rsp,p->rs", self.centered, pixels) / pixels.size
+        possible = self.valid_variance & (covariance >= cutoff * stats.std * self.std)
+        return [self.indices[i] for i in np.flatnonzero(possible.any(axis=1))]
 
 
 def prepare_reference(path: Path, max_pixel_shift: int) -> PreparedReference:
@@ -397,6 +448,13 @@ def find_reference_matches(
             hot_indices = ranked[:math.ceil(len(ranked) / 3)]
             hot_set = set(hot_indices)
             cold_indices = [i for i in cold_indices if i not in hot_set]
+
+        def build_batch(indices: list[int]) -> ReferenceCorrelationBatch | None:
+            if use_prepared_comparison and bounded_normalize_luminance and len(indices) > 1:
+                return ReferenceCorrelationBatch.from_references(indices, reference_images)
+            return None
+
+        hot_batch, cold_batch = build_batch(hot_indices), build_batch(cold_indices)
         stream = container.streams.video[0]
         if stream.time_base is None:
             raise ValueError("video stream has no time base")
@@ -425,6 +483,7 @@ def find_reference_matches(
             bar_format=progress_bar_format(duration_s),
         ) as progress:
             def record_match(match: ReferenceMatch, reference_index: int) -> None:
+                nonlocal hot_batch, cold_batch
                 cut_s = round(match.timestamp_s * 1000) / 1000
                 if end_of_file_s is not None and cut_s > end_of_file_s - MIN_FINAL_BLOCK_SECONDS:
                     return
@@ -432,9 +491,13 @@ def find_reference_matches(
                 if reference_stats is not None:
                     update_reference_stats(reference_stats, increment=keys[match.reference])
                 if reference_order == "adaptive":
-                    tier = hot_indices if reference_index in hot_indices else cold_indices
-                    tier.remove(reference_index)
-                    hot_indices.insert(0, reference_index)
+                    if reference_index in hot_indices:
+                        hot_indices.remove(reference_index)
+                        hot_indices.insert(0, reference_index)
+                    else:
+                        cold_indices.remove(reference_index)
+                        hot_indices.insert(0, reference_index)
+                        hot_batch, cold_batch = build_batch(hot_indices), build_batch(cold_indices)
                 if on_match is not None:
                     on_match(match)
                 progress.set_postfix(
@@ -573,15 +636,22 @@ def find_reference_matches(
                     frame_box = prepare_video_comparison_box(
                         frame, use_bgr=use_bgr, reformatter=reformatter
                     )
+                    frame_stats = (
+                        FrameLuminanceStats.from_box(frame_box)
+                        if bounded_normalize_luminance else None
+                    )
                 else:
                     image = frame.to_ndarray(format="bgr24")
                 best_match: tuple[float, int] | None = None
-                for indices in (hot_indices, cold_indices):
+                for indices, batch in ((hot_indices, hot_batch), (cold_indices, cold_batch)):
+                    if batch is not None and frame_stats is not None:
+                        indices = batch.candidates(frame_stats)
                     for index in indices:
                         _, reference_image = reference_images[index]
                         if use_prepared_comparison:
                             distance = reference_image.minimum_mse(
-                                frame_box, bounded_normalize_luminance
+                                frame_box, bounded_normalize_luminance,
+                                frame_stats=frame_stats,
                             )
                         else:
                             distance = float(distance_method(image, reference_image))
