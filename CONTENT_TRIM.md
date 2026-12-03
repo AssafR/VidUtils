@@ -147,6 +147,25 @@ This places the cut near the start of the confirmed removable tail, not 10
 seconds after it. The trailing search assumes one final removable run;
 multiple separated transitions near EOF can violate its bisection assumption.
 
+For MPEG-TS inputs, each trailing-window seek starts one sampling interval
+before the requested window. Some demuxers can advance a backward keyframe
+seek to the next usable keyframe; starting slightly early lets decoding cover
+the requested window instead of making it appear to have missing frames. This
+is especially important when the final removable interval starts close to the
+end of a long recording.
+
+The behavior is covered by the `data/sttng-angelone-noise-tail.mkv` regression
+clip, extracted from around 02:46:00 of a three-hour recording:
+
+```
+uv run trim_padding.py data\sttng-angelone-noise-tail.mkv --dry-run
+```
+
+The clip's removable tail begins at approximately 01:57 in the extracted
+file, corresponding to approximately 02:47 in the source recording. With the
+default 10-second confirmation window, the detector identifies the tail
+instead of keeping the clip through EOF.
+
 If a short burst of genuine content follows an otherwise removable tail, use
 `--ignore-last-seconds SECONDS` to explicitly discard that final interval too.
 The option moves the upper bound of the trailing search earlier by the given
@@ -343,6 +362,7 @@ uv run trim_padding.py tests\data\low-entropy-black-ending.mkv --dry-run
 uv run trim_padding.py tests\data\leading-black-outlier.mkv --dry-run --min-removable-streak-seconds 8
 uv run trim_padding.py tests\data\blue-black-opening-content-streak.mkv --dry-run
 uv run trim_padding.py tests\data\trailing-keyframe-overlap.mkv --dry-run
+uv run trim_padding.py data\sttng-angelone-noise-tail.mkv --dry-run
 ```
 
 The tracked `tests/data/dark-transition-boundary.mkv` regression clip is a
@@ -375,6 +395,12 @@ recompression of the reported ending transition. Its regression generates both
 the kept output and the `_end.mkv` inspection clip, then verifies by decoded
 frame hashes that pre-cut frames in the inspection clip are also kept, while
 end-only frames after the cut are BLACK.
+
+The tracked `data/sttng-angelone-noise-tail.mkv` clip is a three-minute,
+video-only stream-copy excerpt beginning around 02:46:00 of a Star Trek
+recording. It contains ordinary footage followed by a high-entropy noise tail
+near 02:47:57. The regression verifies that an EOF keyframe-seek overrun does
+not cause the default trailing-streak search to miss that tail.
 
 ### Reproducing a trailing-cut comparison
 
