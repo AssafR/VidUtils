@@ -10,7 +10,7 @@ from crop_edge_measurement import (
     _observe_edge, _oriented, _usable_picture, measure_frame_edges,
 )
 from crop_previews import draw_crop_overlay, shade_crop
-from crop_subtitles import _bottom_glyphs, _subtitle_limit, _tilt_subtitle_limit
+from crop_subtitles import _subtitle_limit
 from crop_video import analyze_crop_video, stratified_frame_indices as _sample_indices
 
 
@@ -63,7 +63,6 @@ def analyze_crop_frames(
         raise ValueError("Expected a nonnegative margin and positive sample stride")
     measurements: dict[str, list[EdgeObservation]] = {name: [] for name in EDGES}
     subtitle_limits: dict[str, int | None] = dict.fromkeys(EDGES)
-    glyph_frames = []
     shape = None
     for index, frame in enumerate(frames):
         gray = _gray(frame)
@@ -85,8 +84,6 @@ def analyze_crop_frames(
                 if bound is not None:
                     prior = subtitle_limits[name]
                     subtitle_limits[name] = bound if prior is None else min(prior, bound)
-            if name == "bottom":
-                glyph_frames.append(_bottom_glyphs(edge))
     if shape is None:
         raise ValueError("Expected at least one frame")
     edges = {}
@@ -109,14 +106,14 @@ def analyze_crop_frames(
         tilt_extent = (_weighted_depth(*zip(*tilt_depths), .50)
                        if len(tilt_depths) * 2 > len(visible_band)
                        and len(tilt_depths) * 8 >= len(observations) else None)
-        bound = subtitle_limits[name]
-        if name == "bottom" and tilt_extent is not None and inset <= 32:
-            top_depths = [row.inset for row in measurements["top"]]
-            letterboxed = sum(depth >= 24 for depth in top_depths) * 2 > len(top_depths)
-            if not letterboxed:
-                bound = _tilt_subtitle_limit(glyph_frames, tilt_extent, subtitle_margin)
-        subtitle = bound if bound is not None and bound < inset else None
-        crop = min(inset, subtitle) if subtitle is not None else inset
+        # Tilt depth is measured from the original edge and already includes
+        # any outer border. Cover it without counting the border twice.
+        target = max(inset, tilt_extent or 0)
+        # Confirmed recurring tilt takes precedence over subtitle candidates
+        # on this edge. Subtitle checks still constrain edges with no tilt.
+        bound = None if tilt_extent is not None else subtitle_limits[name]
+        subtitle = bound if bound is not None and bound < target else None
+        crop = min(target, subtitle) if subtitle is not None else target
         fields = None
         field_observations = [row for row in observations if row.field_depths is not None]
         if field_observations:

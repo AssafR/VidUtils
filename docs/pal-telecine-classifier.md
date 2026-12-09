@@ -20,6 +20,33 @@ An unreferenced 2:2 cadence cannot establish that the original ran at 24 fps. Ke
 
 ## Analysis pipeline
 
+### Interlacing recommendation from a probe trace
+
+The probe defaults to 12 seeded windows of 51 consecutive frames. Each
+window supplies up to 50 transitions. Windows are chosen from separate
+intervals and measured independently. Both crop variants reuse the same
+decoded samples. Use `--windows`, `--window-frames`, and `--seed` to adjust
+sampling. Pass `--full-scan` to produce the original sequential traces when
+samples are ambiguous or when segment-level coverage matters.
+
+Run `uv run interlacing_recommendation.py path/to/clip-crop-16.csv` on an existing
+probe trace. Code can pass the rows from `measure_field_window` directly to
+`recommend_interlacing`. The first frame and gaps without usable transition
+data do not contribute a pairing vote. The report prints window counts and an
+`Interlacing recommendation:` line.
+
+- Consistent within-frame pairing in moving content supports leaving the
+  frames as-is. It cannot identify the original production format.
+- Consistent pairing across frames supports field matching and reports the
+  favored pairing direction.
+- Possible field-rate motion calls for deinterlacing review.
+- A recurring 3:2-like repeat pattern calls for detelecine review. This
+  detection has synthetic validation only.
+- Conflicting windows call for segment review. Low-motion or ambiguous traces
+  are inconclusive.
+
+The recommendation is heuristic and does not emit an FFmpeg filter.
+
 1. **Inspect the input.** Report frame dimensions, timestamps, nominal frame rate, interlace and field-order flags, and decode discontinuities. Treat flags as hints. Evaluate both field orders when practical. Keep a trace from each observation back to the source frame and field.
 2. **Select moving shots automatically.** Use classical CV on a downsampled luma view to detect cuts and rank windows within shots by usable motion. Measure motion within the active picture and reject or downweight cuts, fades, black, snow, unstable tracking, and static windows. Inspect several separated windows so one edit or noisy shot cannot decide the file label.
 3. **Measure the fields.** Preserve the original field samples and their order. Compare same-parity fields for repeated content and score alternative opposite-parity pairings for combing in moving regions. Account for the vertical offset between field parities. Plot scores over time and test candidate patterns for repetition and phase stability within shots. Compare with flat areas or a local noise estimate so VHS noise and jitter do not dominate the scores. Treat suspected blending as a separate observation to investigate. A repeated field and a blended field imply different restoration options.

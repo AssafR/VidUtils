@@ -56,6 +56,23 @@ def test_subtitle_on_unsampled_frame_sets_global_limit():
     assert 0 < result.edges["bottom"].recommended_crop <= 192 - 177 - 3
 
 
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_side_subtitle_requires_a_coherent_line(side):
+    frame = picture() // 2
+    frame[:, :12] = 0
+    isolated = frame.copy()
+    isolated[139:154, 7:13] = 240
+    subtitle = isolated.copy()
+    subtitle[139:154, 16:22] = 240
+    subtitle[139:154, 26:32] = 240
+    if side == "right":
+        isolated, subtitle = isolated[:, ::-1], subtitle[:, ::-1]
+    assert analyze_crop_frame(isolated).edges[side].recommended_crop == 12
+    edge = analyze_crop_frame(subtitle).edges[side]
+    assert edge.active_picture_inset == 12
+    assert edge.subtitle_limit == edge.recommended_crop == 2
+
+
 def test_dark_content_and_uninformative_frame():
     assert analyze_crop_frame(picture() // 3).rectangle == (0, 0, 320, 192)
     black = np.zeros((192, 320), dtype=np.uint8)
@@ -86,13 +103,17 @@ def test_bottom_tilt_with_black_strip_and_uneven_fields():
     assert set(bottom.defect_types) == {"black_bar", "tilt"}
     assert result.edges["top"].recommended_crop == 0
     assert analyze_crop_frames([clean] * 5 + [damaged]).edges["bottom"].recommended_crop == 0
+    recurring = analyze_crop_frames([clean] * 4 + [damaged] * 6).edges["bottom"]
+    assert recurring.active_picture_inset == 0
+    assert recurring.tilt_extent == recurring.recommended_crop == 11
+    assert recurring.residual_distortion == 0
     dark_edge = clean.copy()
     dark_edge[-48:] = 0
     mixed = analyze_crop_frames([dark_edge] * 6 + [damaged] * 4)
     assert mixed.edges["bottom"].tilt_extent == 11
 
 
-def test_tilt_crop_preserves_glyph_extending_into_band():
+def test_confirmed_tilt_takes_priority_over_subtitle_candidates():
     clean = picture() // 2
     damaged = clean.copy()
     damaged[-3:] = 0
@@ -102,9 +123,21 @@ def test_tilt_crop_preserves_glyph_extending_into_band():
     text[-22:-7, 155:160] = 240
     text[-7:-5, 164:166] = 240  # Detached punctuation below its glyph.
     bottom = analyze_crop_frames([damaged] * 5 + [text]).edges["bottom"]
-    assert bottom.tilt_extent is not None
-    assert bottom.subtitle_limit is not None
-    assert bottom.recommended_crop <= 5 - 3
+    assert bottom.tilt_extent == bottom.recommended_crop == 11
+    assert bottom.subtitle_limit is None
+
+
+def test_confirmed_tilt_outweighs_weak_foreground_touching_picture():
+    clean = picture() // 2
+    damaged = clean.copy()
+    damaged[-3:] = 0
+    for depth in range(3, 11):
+        damaged[-1 - depth] = np.roll(clean[-1 - depth], (depth - 2) * 2)
+    streak = damaged.copy()
+    streak[-16:-4, 150:158] = 240
+    bottom = analyze_crop_frames([damaged] * 5 + [streak]).edges["bottom"]
+    assert bottom.tilt_extent == bottom.recommended_crop == 11
+    assert bottom.subtitle_limit is None
 
 
 @pytest.mark.parametrize(("number", "left_range", "right_range", "last_text_row"),
