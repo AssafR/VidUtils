@@ -1,0 +1,160 @@
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+
+from crop_area_detection import (
+    _edge_visibility,
+    _weighted_depth,
+    analyze_crop_frame,
+    analyze_crop_frames,
+    analyze_crop_video,
+    draw_crop_overlay,
+)
+from crop_edge_measurement import EdgeObservation, measure_frame_edges
+
+
+DATA = Path(__file__).resolve().parents[1] / "data"
+
+
+def test_visible_picture_gets_more_weight_in_boundary_consensus():
+    dark = np.full((32, 32), 24, dtype=np.uint8)
+    bright = np.full_like(dark, 160)
+    weights = [_edge_visibility(dark, 4)] + [_edge_visibility(bright, 8)] * 4
+    assert 1 <= weights[0] < weights[1] <= 1.25
+    assert _weighted_depth([4, 8, 8, 8, 8], weights, .20) == 8
+
+
+def picture():
+    rng = np.random.default_rng(43)
+    row = rng.integers(85, 200, size=320, dtype=np.uint8)
+    return np.tile(row, (192, 1))
+
+
+def test_asymmetric_bars():
+    frame = picture()
+    frame[:, :7] = 0
+    frame[:, -13:] = 0
+    frame[-32:] = 0
+    observations = measure_frame_edges(frame)
+    assert isinstance(observations["left"], EdgeObservation)
+    assert tuple(observations[key].inset for key in ("left", "right", "top", "bottom")) == (7, 13, 0, 32)
+    assert observations["bottom"].field_depths == (32, 31)
+    result = analyze_crop_frame(frame)
+    assert result.rectangle == (7, 0, 307, 160)
+
+
+def test_subtitle_on_unsampled_frame_sets_global_limit():
+    empty = picture()
+    empty[-32:] = 0
+    text = empty.copy()
+    text[163:175, 150:154] = 220
+    text[175:177, 160:162] = 180  # Detached punctuation.
+    result = analyze_crop_frames([empty, text, empty], sample_every=2)
+    assert result.edges["bottom"].active_picture_inset == 32
+    assert 0 < result.edges["bottom"].recommended_crop <= 192 - 177 - 3
+
+
+def test_dark_content_and_uninformative_frame():
+    assert analyze_crop_frame(picture() // 3).rectangle == (0, 0, 320, 192)
+    black = np.zeros((192, 320), dtype=np.uint8)
+    assert measure_frame_edges(black) == {}
+    result = analyze_crop_frame(black)
+    assert all(edge.status == "insufficient" for edge in result.edges.values())
+
+
+def test_noise_only():
+    frame = np.full((192, 320), 110, dtype=np.uint8)
+    frame[-7:] = np.random.default_rng(42).integers(50, 220, (7, 320), dtype=np.uint8)
+    bottom = analyze_crop_frame(frame).edges["bottom"]
+    assert bottom.active_picture_inset == 7
+    assert "noise" in bottom.defect_types
+
+
+def test_bottom_tilt_with_black_strip_and_uneven_fields():
+    clean = picture()
+    damaged = clean.copy()
+    damaged[-3:] = 0
+    for depth in range(3, 11):
+        if depth < 8 or depth % 2 == 0:
+            damaged[-1 - depth] = np.roll(clean[-1 - depth], (depth - 2) * 2)
+    result = analyze_crop_frames([damaged] * 5)
+    bottom = result.edges["bottom"]
+    assert bottom.active_picture_inset == 11
+    assert bottom.field_depths == (8, 11)
+    assert set(bottom.defect_types) == {"black_bar", "tilt"}
+    assert result.edges["top"].recommended_crop == 0
+    assert analyze_crop_frames([clean] * 5 + [damaged]).edges["bottom"].recommended_crop == 0
+    dark_edge = clean.copy()
+    dark_edge[-48:] = 0
+    mixed = analyze_crop_frames([dark_edge] * 6 + [damaged] * 4)
+    assert mixed.edges["bottom"].tilt_extent == 11
+
+
+def test_tilt_crop_preserves_glyph_extending_into_band():
+    clean = picture() // 2
+    damaged = clean.copy()
+    damaged[-3:] = 0
+    for depth in range(3, 11):
+        damaged[-1 - depth] = np.roll(clean[-1 - depth], (depth - 2) * 2)
+    text = damaged.copy()
+    text[-22:-7, 155:160] = 240
+    text[-7:-5, 164:166] = 240  # Detached punctuation below its glyph.
+    bottom = analyze_crop_frames([damaged] * 5 + [text]).edges["bottom"]
+    assert bottom.tilt_extent is not None
+    assert bottom.subtitle_limit is not None
+    assert bottom.recommended_crop <= 5 - 3
+
+
+@pytest.mark.parametrize(("number", "left_range", "right_range", "last_text_row"),
+                         [(1, range(11, 13), range(23, 24), 524),
+                          (2, range(12, 13), range(23, 24), 518)])
+def test_widescreen_images(number, left_range, right_range, last_text_row, tmp_path):
+    frame = cv2.imread(str(DATA / f"widescreen_with_subtitles_{number}.png"))
+    assert frame is not None
+    result = analyze_crop_frame(frame)
+    assert result.edges["left"].recommended_crop in left_range
+    assert result.edges["right"].recommended_crop in right_range
+    bottom = result.edges["bottom"]
+    assert 20 < bottom.recommended_crop < bottom.active_picture_inset
+    assert result.rectangle[3] > last_text_row + 3
+    assert cv2.imwrite(str(tmp_path / "overlay.png"), draw_crop_overlay(frame, result))
+
+
+def test_torchwood_video():
+    result = analyze_crop_video(DATA / "Torchwood heb_subtitles_widescreen_1.mkv")
+    left, right, bottom = (result.edges[key] for key in ("left", "right", "bottom"))
+    assert left.recommended_crop in range(14, 16)
+    assert right.recommended_crop in range(16, 23)
+    assert 20 < bottom.recommended_crop < bottom.active_picture_inset
+
+
+def test_jeremiah_bottom_tilt():
+    result = analyze_crop_video(DATA / "Jeremiah - VHS tilt band example 1.mkv")
+    bottom = result.edges["bottom"]
+    assert set(bottom.defect_types) >= {"black_bar", "tilt"}
+    assert bottom.recommended_crop in range(8, 10)
+    assert bottom.tilt_extent in range(8, 10)
+    assert result.edges["left"].recommended_crop == 4
+    assert result.edges["right"].recommended_crop == 16
+    assert result.edges["top"].recommended_crop == 0
+
+
+def test_buffy_recurring_bottom_tilt():
+    result = analyze_crop_video(DATA / "Buffy  VHS tilt band example 2.mkv")
+    bottom = result.edges["bottom"]
+    assert bottom.tilt_extent in range(11, 14)
+    assert bottom.recommended_crop in range(11, 14)
+    assert bottom.residual_distortion == 0
+
+
+def test_video_sampling_is_repeatable_and_configurable():
+    path = DATA / "Jeremiah - VHS tilt band example 1.mkv"
+    first = analyze_crop_video(path, sample_count=12, seed=7)
+    assert first.sampled
+    assert first.frames_analyzed == 12
+    assert first == analyze_crop_video(path, sample_count=12, seed=7)
+    full = analyze_crop_video(path, sample_count=None)
+    assert not full.sampled
+    assert full.frames_analyzed > first.frames_analyzed
