@@ -39,3 +39,24 @@ Keep the model, catalog, clips, OCR engine, and maximum number of OCR frame eval
 ## First Codex pass
 
 Inspect the local workspace and propose the smallest one-season prototype based on the code that exists. Identify reusable components by file path and symbol, any gaps in the workspace, and which parts of the proposed API should adapt to existing contracts. Review the design before implementing it.
+
+## Run the bounded search
+
+The Python entry point is `episode_title_finder.find_episode_title`. It accepts
+a time window in stream-relative seconds, normalized regions labeled by
+language, a catalog, and OCR callables. `scan_text` and `rank_episodes` can
+also be called independently.
+
+For the Jeremiah sample, the PowerShell command below uses the known search
+window and both location bands. Set `$video` to the path in
+`data/subtitle_locations.md`. The frame budget counts sampled frames. OCR
+calls are counted separately because one frame can invoke both engines.
+
+```powershell
+uv run --extra ocr search_episode_title.py $video data/jeremiah-season-1-titles.json --extractor ../video-subtitle-extractor --window 03:30 05:00 --region en:0,0.30,1,0.70 --region he:0,0.70,1,1 --interval 1 --evidence jeremiah-title-evidence.png
+```
+
+The catalog uses objects with `id`, `title`, and optional `aliases`. Each
+alias has `text`, `language`, `source`, and optional `inferred`. A Hebrew
+observation can corroborate the result when a matching alias is recorded.
+The CLI prints JSON with raw OCR, timestamps, boxes, and ranked candidates.
