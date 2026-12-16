@@ -46,12 +46,47 @@ def test_preferred_multiple_falls_back_within_restore_budget():
         plan_crop(analysis(), max_restore=0)
 
 
-def test_report_explains_tilt_left_by_subtitle_cap_and_alignment():
+def test_detected_tilt_sets_minimum_even_with_an_older_subtitle_capped_crop():
     result = analysis()
     result.edges["bottom"] = replace(result.edges["bottom"], tilt_extent=7,
                                      recommended_crop=1, subtitle_limit=1)
     plan = plan_crop(result)
     report = format_crop_plan(result, plan)
     assert "Recurring VHS tilt: 7 px" in report
-    assert "Bottom: 7 px of tilt remains after the aligned crop." in report
-    assert "Possible subtitle foreground caps the suggested bottom crop at 1 px." in report
+    assert plan.final.bottom == 8
+    assert "bottom +7 px cropped" in report
+
+
+@pytest.mark.parametrize(("multiple", "bottom", "height"), [(2, 12, 564), (8, 16, 560)])
+def test_alignment_can_crop_deeper_to_keep_tilt_out(multiple, bottom, height):
+    result = analysis()
+    result.edges["left"] = replace(result.edges["left"], recommended_crop=7)
+    result.edges["right"] = replace(result.edges["right"], recommended_crop=14)
+    result.edges["bottom"] = replace(result.edges["bottom"], recommended_crop=11, tilt_extent=11)
+    plan = plan_crop(result, dimension_multiple=multiple, snap_size=True)
+    assert plan.dimension_multiple == multiple
+    assert (plan.final.bottom, plan.height) == (bottom, height)
+
+
+def test_report_identifies_middle_only_sampling():
+    result = replace(analysis(), sampled=True, sample_end_trim=.125)
+    assert "middle 75% of the clip (first and last 12.5% skipped)" in format_crop_plan(result, plan_crop(result))
+
+
+def test_square_pixel_snap_retains_four_rows_per_edge():
+    result = replace(analysis(), width=1280, height=720)
+    for name, depth in zip(("left", "right", "top", "bottom"), (0, 0, 86, 70)):
+        result.edges[name] = replace(result.edges[name], recommended_crop=depth,
+                                     active_picture_inset=depth, defect_types=("black_bar",))
+    plan = plan_crop(result, dimension_multiple=8, snap_size=True)
+    assert plan.snapped_from == (1280, 568)
+    assert plan.final == CropInsets(0, 0, 80, 64)
+    assert (plan.width, plan.height) == (1280, 576)
+    assert "If pixels are square: 20:9" in format_crop_plan(result, plan)
+    assert not plan_crop(result, dimension_multiple=8, snap_size=True,
+                         sar=Fraction(16, 15)).square_pixel_preset
+    result.edges["bottom"] = replace(result.edges["bottom"], tilt_extent=68)
+    assert not plan_crop(result, dimension_multiple=8, snap_size=True).square_pixel_preset
+    result.edges["bottom"] = replace(result.edges["bottom"], tilt_extent=None,
+                                     defect_types=("black_bar", "noise"))
+    assert not plan_crop(result, dimension_multiple=8, snap_size=True).square_pixel_preset

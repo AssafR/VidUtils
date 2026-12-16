@@ -35,22 +35,52 @@ def _side_subtitle_limit(edge, depth, margin):
     return max(0, min(bounds) - margin - 2) if bounds else None
 
 
+def _horizontal_subtitle_candidates(edge, depth, name):
+    if not depth:
+        return []
+    return horizontal_candidates_from_mask((edge[:depth] >= 65).astype(np.uint8), edge.shape[0], name)
+
+
+def horizontal_candidates_from_mask(foreground, height, name):
+    _, _, stats, _ = cv2.connectedComponentsWithStats(foreground)
+    components = [tuple(map(int, (x, y, w, h))) for x, y, w, h, area in stats[1:]
+                  if area >= 2 and h <= 48 and w <= max(6, 3 * h)]
+    anchors = [(x, y, w, h) for x, y, w, h in components if h >= 5]
+    candidates = []
+    for x, y, w, h in components:
+        same_line = [(ax, aw, ah) for ax, ay, aw, ah in anchors if abs(y - ay) <= 4]
+        if not same_line:
+            continue
+        nearby = any(max(0, ax - x - w, x - ax - aw) <= max(6, ah)
+                     for ax, aw, ah in same_line)
+        tiny_isolated = w <= 4 and h <= 3 and w * h <= 8 and not nearby
+        box = (x, y if name == "top" else height - y - h, w, h)
+        candidates.append((y, box, tiny_isolated))
+    return candidates
+
+
 def _subtitle_limit(edge, depth, margin, name):
     """Protect local high-contrast foreground throughout the candidate strip."""
     if not depth:
         return None
     if name in ("left", "right"):
         return _side_subtitle_limit(edge, depth, margin)
-    roi = np.ascontiguousarray(edge[:depth])
-    foreground = (roi >= 65).astype(np.uint8)
-    count, _, stats, _ = cv2.connectedComponentsWithStats(foreground)
-    # Retain small marks as well as glyph bodies. A wide tear on its own
-    # doesn't qualify as text, but ambiguous local foreground is protected.
-    components = []
-    for x, y, w, h, area in stats[1:count]:
-        if area < 2 or h > 48 or w > max(6, 3 * h):
-            continue
-        components.append((int(y), h))
-    anchors = [y for y, h in components if h >= 5]
-    candidates = [y for y, _ in components if any(abs(y - anchor) <= 4 for anchor in anchors)]
-    return max(0, min(candidates) - margin - 2) if candidates else None
+    candidates = _horizontal_subtitle_candidates(edge, depth, name)
+    return max(0, min(y for y, _, _ in candidates) - margin - 2) if candidates else None
+
+
+def supports_shallow_matte_candidate(depth, box, isolated_tiny, inset, neighbors):
+    """Require text-line evidence for a non-tiny shape barely touching a thin bar."""
+    if 0 < inset <= depth:
+        return False  # The crop would keep the entire component.
+    if not 0 < inset <= 12:
+        return True
+    if isolated_tiny or depth < inset - 1:
+        return True
+    x, _, width, height = box
+    return any(
+        other != box and other[3] >= 5 and abs(depth - other_depth) <= 4
+        and max(0, other[0] - x - width, x - other[0] - other[2]) <= max(12, 2 * height)
+        and abs(other[3] - height) <= max(5, height // 2)
+        for other_depth, other, _ in neighbors
+    )

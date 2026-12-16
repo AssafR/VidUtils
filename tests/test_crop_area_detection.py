@@ -10,12 +10,55 @@ from crop_area_detection import (
     analyze_crop_frame,
     analyze_crop_frames,
     analyze_crop_video,
+    CropDetector,
     draw_crop_overlay,
+    resolve_crop,
 )
 from crop_edge_measurement import EdgeObservation, measure_frame_edges
+from crop_video import SampledFrame
 
 
 DATA = Path(__file__).resolve().parents[1] / "data"
+
+
+@pytest.mark.parametrize(("speck_x", "persists", "cap", "checks"), [
+    (5, False, 20, 1),
+    (5, True, 17, 1),
+    (155, False, 17, 0),
+])
+def test_only_isolated_crop_limiting_specks_need_temporal_confirmation(speck_x, persists, cap, checks):
+    frame = np.full((192, 320), 100, dtype=np.uint8)
+    frame[-32:] = 0
+    frame[-32:-25, 145:151] = 240
+    frame[-23, speck_x:speck_x + 2] = 240
+    detector = CropDetector()
+    detector.observe(SampledFrame(100, frame))
+    calls = []
+
+    def check(index, box):
+        calls.append((index, box))
+        return persists
+
+    result = resolve_crop(detector.finish(), check_tiny_mark=check)
+    assert result.edges["bottom"].subtitle_limit == cap
+    assert len(calls) == checks
+    assert result.ignored_transient_marks == int(checks == 1 and not persists)
+
+
+def test_shallow_matte_requires_support_for_one_row_of_bleed():
+    frame = np.full((192, 320), 110, dtype=np.uint8)
+    frame[-6:] = 0
+    patch = frame.copy()
+    patch[-20:-6] = 20
+    patch[-17:-5, 150:158] = 240
+    line = patch.copy()
+    line[-17:-5, 169:177] = 240
+    isolated = analyze_crop_frames([frame] * 8 + [patch]).edges["bottom"]
+    assert isolated.recommended_crop == isolated.active_picture_inset == 6
+    assert isolated.subtitle_cap_before_logos is None
+    supported = analyze_crop_frames([frame] * 8 + [line]).edges["bottom"]
+    assert supported.active_picture_inset == 6
+    assert supported.subtitle_limit == 0
 
 
 def test_visible_picture_gets_more_weight_in_boundary_consensus():
@@ -54,6 +97,62 @@ def test_subtitle_on_unsampled_frame_sets_global_limit():
     result = analyze_crop_frames([empty, text, empty], sample_every=2)
     assert result.edges["bottom"].active_picture_inset == 32
     assert 0 < result.edges["bottom"].recommended_crop <= 192 - 177 - 3
+
+
+@pytest.mark.parametrize(("matching", "expected_cap", "excluded"), [(10, 19, 1), (9, 19, 1), (8, 0, 0)])
+def test_dominant_layout_rejects_menu_cap_but_keeps_rare_low_glyph(matching, expected_cap, excluded):
+    movie = np.full((192, 320), 110, dtype=np.uint8)
+    movie[:32] = movie[-32:] = 0
+    subtitled = movie.copy()
+    subtitled[-35:-24, 153:160] = 210
+    menu = np.full_like(movie, 100)
+    menu[-8:] = 0
+    menu[-7:-2, 150:157] = 210
+    dark = np.zeros_like(movie)
+    result = analyze_crop_frames([movie] * (matching - 1) + [subtitled, menu, dark])
+    assert result.letterbox.matching == matching
+    assert result.letterbox.outlying == 1
+    assert result.letterbox.excluded == excluded
+    assert result.edges["bottom"].subtitle_limit == expected_cap
+
+
+def test_uncertain_layout_keeps_its_subtitle_candidate():
+    movie = np.full((192, 320), 110, dtype=np.uint8)
+    movie[:32] = movie[-32:] = 0
+    dark = movie.copy()
+    dark[32:-32] = 32  # Picture is visible to the matte scan but not a clear layout vote.
+    dark[-35:-19, 153:160] = 210
+    result = analyze_crop_frames([movie] * 10 + [dark])
+    assert result.letterbox.matching == 10
+    assert result.letterbox.outlying == 0
+    assert result.edges["bottom"].subtitle_limit == 14
+
+
+def test_recurring_gray_side_bars_and_dark_scene_with_no_fixed_boundary():
+    rng = np.random.default_rng(17)
+    frames = [rng.integers(42, 145, size=(192, 320), dtype=np.uint8) for _ in range(10)]
+    gray_bars = [frame.copy() for frame in frames]
+    for frame in gray_bars:
+        frame[:, :24] = 23
+        frame[:, -32:] = 25
+        frame[:, -4:] = 8
+    result = analyze_crop_frames(gray_bars)
+    assert result.edges["left"].recommended_crop >= 22
+    assert result.edges["right"].recommended_crop >= 30
+
+    for depth, frame in enumerate(frames):
+        frame[:, :4 + depth * 5] = 23
+    assert analyze_crop_frames(frames).edges["left"].recommended_crop == 0
+
+
+def test_black_bar_depths_distinguish_a_bright_subtitle_from_full_frame_picture():
+    from crop_layout import letterbox_outliers
+
+    layouts = [(85, 59)] * 10 + [(163, None)]
+    mattes = [(86, 89)] * 10 + [(2, 180)]
+    excluded, evidence = letterbox_outliers(layouts, 85, 89, matte_depths=mattes)
+    assert excluded == {10}
+    assert (evidence.matching, evidence.outlying) == (10, 1)
 
 
 @pytest.mark.parametrize("side", ["left", "right"])
@@ -164,7 +263,8 @@ def test_torchwood_video():
 
 
 def test_jeremiah_bottom_tilt():
-    result = analyze_crop_video(DATA / "Jeremiah - VHS tilt band example 1.mkv")
+    # Keep the calibration tied to the original whole-clip sample.
+    result = analyze_crop_video(DATA / "Jeremiah - VHS tilt band example 1.mkv", end_trim=0)
     bottom = result.edges["bottom"]
     assert set(bottom.defect_types) >= {"black_bar", "tilt"}
     assert bottom.recommended_crop in range(8, 10)
@@ -186,6 +286,7 @@ def test_video_sampling_is_repeatable_and_configurable():
     path = DATA / "Jeremiah - VHS tilt band example 1.mkv"
     first = analyze_crop_video(path, sample_count=12, seed=7)
     assert first.sampled
+    assert first.sample_end_trim == .125
     assert first.frames_analyzed == 12
     assert first == analyze_crop_video(path, sample_count=12, seed=7)
     full = analyze_crop_video(path, sample_count=None)

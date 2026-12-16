@@ -17,6 +17,7 @@ class EdgeObservation:
     defect_types: tuple[str, ...]
     visibility_weight: float
     field_depths: tuple[int, int] | None = None
+    flat_side_depth: int = 0
 
 
 def _oriented(gray):
@@ -138,9 +139,27 @@ def _usable_picture(gray: np.ndarray) -> bool:
                 and np.median(cv2.absdiff(interior[:, 1:], interior[:, :-1])) <= 35)
 
 
+def _flat_side_depth(edge):
+    limit, trim = edge.shape[0] // 4, edge.shape[1] // 8
+    if limit < 5:
+        return 0
+    low, median, high = np.percentile(edge[:limit, trim:edge.shape[1] - trim], (10, 50, 90), axis=1)
+    picture = (median > 35) | (high - low > 12)
+    starts = np.flatnonzero(np.convolve(picture, np.ones(5, dtype=int), "valid") >= 4)
+    if not starts.size:
+        return 0
+    depth = int(starts[0])
+    if np.count_nonzero((median[:depth] > 22) & ~picture[:depth]) < 3:
+        return 0
+    # Avoid including isolated picture columns before the sustained boundary.
+    early = np.flatnonzero(picture[:depth])
+    return int(early[0]) if early.size else depth
+
+
 def _observe_edge(edge: np.ndarray, name: str) -> EdgeObservation:
     depth, kinds, fields = _measure(edge, name)
-    return EdgeObservation(depth, kinds, _edge_visibility(edge, depth), fields)
+    flat_depth = _flat_side_depth(edge) if name in ("left", "right") else 0
+    return EdgeObservation(depth, kinds, _edge_visibility(edge, depth), fields, flat_depth)
 
 
 def measure_frame_edges(frame: np.ndarray) -> dict[str, EdgeObservation]:

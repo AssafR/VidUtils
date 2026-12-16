@@ -33,3 +33,29 @@ SAR 1:1. The intended display geometry of the capture still needs verification.
 Keep source crop geometry and playback formatting as separate decisions.
 Record source dimensions, raw and aligned crops, the SAR value and its
 provenance, display aspect ratio, and any scale or padding in the test report.
+
+## Square-pixel crop presets
+
+These presets are available to the opt-in size snap. The listed display
+ratios assume SAR 1:1.
+
+| Family | Raster | Display ratio |
+|---|---|---|
+| Square-pixel SD | 640×480, 768×576 | 4:3 |
+| 576-line widescreen | 1024×576 | 16:9 |
+| Cropped HD, Scope-style | 1280×536, 1280×544 | ≈2.39:1, ≈2.35:1 |
+| Custom cropped HD | 1280×576 | 20:9 |
+| Cropped HD | 1280×640, 1280×692 | 2:1, ≈1.85:1 |
+| HD and UHD | 1280×720, 1920×1080, 3840×2160 | 16:9 |
+| Digital cinema Flat | 1998×1080, 3996×2160 | 1.85:1 |
+| Digital cinema Scope | 2048×858, 4096×1716 | ≈2.39:1 |
+
+Start with the aligned crop and try changes of up to four pixels per edge.
+Respect the detector's recommended crop, the effective dimension multiple,
+and crop-origin alignment. Restore pixels only on detected matte edges and
+only where doing so doesn't restore more measured disturbance. Prefer fewer
+pixel changes, then a smaller center shift. A known non-square SAR is
+ineligible. An unknown SAR can match a raster without asserting a display
+ratio. When the plan uses a square-pixel preset, the automatic MKV 16:9
+override is skipped. The planner leaves SAR metadata as supplied by the
+source and doesn't resize.
