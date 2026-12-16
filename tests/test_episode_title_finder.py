@@ -1,12 +1,14 @@
 """One-season feasibility test using real video decoding and a stub OCR engine."""
 
 from hashlib import sha256
+from dataclasses import asdict
 
 import av
 import cv2
 import numpy as np
 import pytest
 
+from episode_search_story import render_story
 from investigate_mse import collect_samples
 from episode_title_finder import (
     Alias, Episode, Observation, Region, TextLine, find_episode_title, rank_episodes, save_evidence,
@@ -85,7 +87,13 @@ def test_episode_title_evidence(tmp_path, title_at, expected):
     assert (result.episode.id if result.episode else None) == expected
     assert result.sampled_frames == OCR_BUDGET
     assert any(obs.language == "he" for obs in result.observations)
+    story = render_story(asdict(result), other_limit=1)
+    assert f"{OCR_BUDGET} frames" in story
+    assert "שורת דיאלוג" in story
+    assert "observations omitted" in story
     if expected:
+        assert f"The search identified {expected}" in story
+        assert f"00:00:{title_at:06.3f} [en]" in story
         candidate = result.candidates[0]
         english = [obs for obs in candidate.support if obs.language == "en"]
         assert [obs.seconds for obs in english] == [title_at, title_at + .25]
@@ -95,6 +103,8 @@ def test_episode_title_evidence(tmp_path, title_at, expected):
         assert cv2.imread(str(evidence_path)).shape == landmark.shape
     else:
         assert result.reason == "unverified_alias"
+        assert "The search was unresolved." in story
+        assert "inferred alias" in story
 
     assert sha256(video.read_bytes()).digest() == original
 
