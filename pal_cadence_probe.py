@@ -6,10 +6,12 @@ from contextlib import contextmanager
 from pathlib import Path
 import random
 
+import av
 import cv2
 import numpy as np
 
 from crop_video import stratified_frame_indices
+from video_sampling import TRANSPORT_STREAM_SUFFIXES, nominal_frame_grid, read_indexed_window
 
 
 def measure_field_window(frames, *, bottom_crop=0):
@@ -95,33 +97,51 @@ def _window_starts(total, count, length, seed, exclude=()):
     return starts
 
 
-def sample_luma_windows(path, *, count=12, length=51, seed=0, exclude=()):
+def sample_luma_windows(path, *, count=12, length=51, seed=0, exclude=(), progress=None):
     """Return nominal fps and bounded, independently decoded frame windows."""
     if count < 1 or length < 2:
         raise ValueError("Expected a positive window count and at least two frames per window")
-    capture = cv2.VideoCapture(str(path))
+    capture = container = None
     try:
-        if not capture.isOpened():
-            raise ValueError(f"Cannot open {path}")
-        fps = capture.get(cv2.CAP_PROP_FPS)
-        total = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+        if Path(path).suffix.lower() in TRANSPORT_STREAM_SUFFIXES:
+            container = av.open(str(path))
+            if not container.streams.video:
+                raise ValueError(f"No video stream in {path}")
+            stream = container.streams.video[0]
+            fps, total = nominal_frame_grid(container, stream)
+            if not fps:
+                raise ValueError(f"No nominal video frame rate in {path}")
+        else:
+            capture = cv2.VideoCapture(str(path))
+            if not capture.isOpened():
+                raise ValueError(f"Cannot open {path}")
+            fps = capture.get(cv2.CAP_PROP_FPS)
+            total = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
         windows = []
-        for start in _window_starts(total, count, length, seed, exclude):
-            if start and not capture.set(cv2.CAP_PROP_POS_FRAMES, start):
-                continue
-            frames = []
-            for _ in range(length):
-                ok, frame = capture.read()
-                if not ok:
-                    break
-                frames.append(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
+        starts = _window_starts(total, count, length, seed, exclude)
+        for completed, start in enumerate(starts, 1):
+            if container is not None:
+                frames = read_indexed_window(container, stream, start, length, fps)
+            else:
+                frames = []
+                if not start or capture.set(cv2.CAP_PROP_POS_FRAMES, start):
+                    for _ in range(length):
+                        ok, frame = capture.read()
+                        if not ok:
+                            break
+                        frames.append(frame)
             if frames:
-                windows.append((start, frames))
+                windows.append((start, [cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) for frame in frames]))
+            if progress is not None:
+                progress(completed, len(starts))
         if not windows and not exclude:
             raise ValueError(f"No sampled frames decoded in {path}")
         return fps, windows
     finally:
-        capture.release()
+        if container is not None:
+            container.close()
+        if capture is not None:
+            capture.release()
 
 
 def measure_sampled_windows(windows, *, fps=0, bottom_crop=16):

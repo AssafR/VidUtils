@@ -26,3 +26,15 @@ def test_conflicting_windows_require_segment_review():
         row["frame"] += 100
     result = recommend_interlacing(paired + shifted)
     assert result.action.startswith("mixed")
+
+
+def test_inconclusive_reasons_distinguish_static_and_ambiguous_motion():
+    keys = dict(within=2, top_first_cross=2, bottom_first_cross=2, odd_delta=10)
+    rows = [dict(keys, frame=i, even_delta=10) for i in range(50)]
+    rows.extend(dict(keys, frame=i, even_delta=0, odd_delta=0) for i in range(50, 100))
+    result = recommend_interlacing(rows)
+    assert result.window_counts == {"inconclusive": 2}
+    assert result.inconclusive_reasons == {
+        "motion without a clear pattern": 1,
+        "too little motion": 1,
+    }

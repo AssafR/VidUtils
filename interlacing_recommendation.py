@@ -2,9 +2,11 @@
 
 import argparse
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
+
+LOW_MOTION = "too little motion"
 
 
 @dataclass(frozen=True)
@@ -12,6 +14,10 @@ class InterlacingRecommendation:
     action: str
     window_counts: dict[str, int]
     kind: str = "review"
+    inconclusive_reasons: dict[str, int] = field(default_factory=dict)
+
+    def inconclusive_detail(self) -> str:
+        return ", ".join(f"{count} {reason}" for reason, count in self.inconclusive_reasons.items())
 
     def __str__(self):
         return f"Interlacing recommendation: {self.action}"
@@ -40,14 +46,18 @@ def recommend_interlacing(rows, *, motion_floor=2.0) -> InterlacingRecommendatio
                        if all(key in row and np.isfinite(row[key]) for key in keys)],
                       dtype=float).reshape(-1, len(keys))
     counts = Counter()
+    reasons = Counter()
     # Never treat data on opposite sides of a decode gap as one window.
     segments = np.split(data, np.flatnonzero(np.diff(data[:, 0]) != 1) + 1)
     for segment in segments:
+        if not len(segment):
+            continue
         for start in range(0, len(segment), 50):
             frame, within, top, bottom, even, odd = segment[start:start + 50].T
             moving = np.maximum(even, odd) >= motion_floor
             if moving.sum() < 12:
                 counts["inconclusive"] += 1
+                reasons[LOW_MOTION] += 1
                 continue
             if _repeat_32(frame.astype(int), moving, even, odd):
                 counts["detelecine candidate"] += 1
@@ -65,6 +75,7 @@ def recommend_interlacing(rows, *, motion_floor=2.0) -> InterlacingRecommendatio
                 counts["deinterlace candidate"] += 1
             else:
                 counts["inconclusive"] += 1
+                reasons["motion without a clear pattern"] += 1
     supported = [label for label in counts if label != "inconclusive"]
     if len(supported) > 1:
         action = "mixed evidence; review or process by segment"
@@ -85,7 +96,7 @@ def recommend_interlacing(rows, *, motion_floor=2.0) -> InterlacingRecommendatio
             "deinterlace candidate": "deinterlace_candidate",
             "detelecine candidate": "detelecine_candidate",
         }[supported[0]]
-    return InterlacingRecommendation(action, dict(counts), kind)
+    return InterlacingRecommendation(action, dict(counts), kind, dict(reasons))
 
 
 def read_trace(path):
@@ -107,6 +118,8 @@ def main():
         print(path)
         print(result)
         print("Evidence windows:", result.window_counts)
+        if detail := result.inconclusive_detail():
+            print(f"Inconclusive breakdown: {detail}.")
 
 
 if __name__ == "__main__":
