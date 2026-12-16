@@ -1,18 +1,29 @@
 import pytest
 from pathlib import Path
+from crop_area_detection import CropAnalysis, EdgeAnalysis
 
 from crop_plan import CropInsets, CropPlan
 from interlacing_recommendation import InterlacingRecommendation, recommend_interlacing
 from pal_cadence_probe import measure_field_window, synthetic_frames
 from vhs_ffmpeg_plan import (
-    analyze_video, build_encode_command, build_video_parameters, format_cmd_command,
+    _needs_more_cadence, analyze_video, build_encode_command, build_video_parameters, format_cmd_command,
     format_powershell_command, customer_output_path, mixed_delivery_treatment,
 )
+from vhs_ffmpeg_plan import VideoAnalysis, plan_delivery
+from vhs_ffmpeg_plan import build_preview_command
+from audio_channel_analysis import AudioAnalysis
 
 
 def crop():
     insets = CropInsets(2, 12, 0, 12)
     return CropPlan(insets, insets, 706, 564, 2, None)
+
+
+def test_disagreement_with_enough_votes_still_requests_more_windows():
+    tied = InterlacingRecommendation("mixed", {"leave as-is": 4, "deinterlace candidate": 4})
+    settled = InterlacingRecommendation("mixed", {"leave as-is": 3, "deinterlace candidate": 5})
+    assert _needs_more_cadence(tied)
+    assert not _needs_more_cadence(settled)
 
 
 def recommendation(pattern, *, bottom_first=False):
@@ -42,6 +53,21 @@ def test_cmd_command_uses_double_quotes_and_preserves_apostrophes():
     assert command == 'ffmpeg "-hide_banner" "-i" "Assaf\'s capture.mkv"'
     with pytest.raises(ValueError, match="PowerShell"):
         format_cmd_command(("ffmpeg", "100% capture.mkv"))
+
+
+def test_preview_reuses_filters_but_skips_encoding_and_output(tmp_path):
+    source, output = tmp_path / "Source clip.mkv", tmp_path / "customer.mkv"
+    cadence = recommendation(list(range(40)))
+    video = build_video_parameters(crop(), cadence, treatment="deinterlace", cuda_cleanup=True)
+    encode = build_encode_command(source, output, video, hevc=True, display_aspect="16:9",
+                                  audio=AudioAnalysis("aac", 1, "mono"))
+    preview = build_preview_command(encode)
+    assert preview[0] == "ffplay" and preview[-1] == str(source)
+    assert preview[preview.index("-vf") + 1] == (
+        encode[encode.index("-vf") + 1] + ",hwdownload,format=nv12,setdar=16/9")
+    assert preview[preview.index("-af") + 1] == encode[encode.index("-af") + 1]
+    assert not {"-c:v", "-c:a", "-cq", "-map", str(output)}.intersection(preview)
+    assert not build_preview_command(())
 
 
 def test_ambiguous_cadence_withholds_customer_command():
@@ -96,6 +122,26 @@ def test_customer_container_and_codec_can_be_selected_independently(mkv, hevc):
     assert ("+faststart" in args) == (not mkv)
 
 
+@pytest.mark.parametrize(("selected", "tag"), [
+    (None, None), ("16:9", "16:9"), ("2.21", "221:100"), ("suggested", "11:5"),
+])
+def test_letterboxed_mkv_suggests_aspect_but_only_applies_selection(selected, tag):
+    edges = {edge: EdgeAnalysis(depth, depth, ("black_bar",) if depth else (),
+                               None, None, 0, "detected", None)
+             for edge, depth in zip(("left", "right", "top", "bottom"), (0, 0, 86, 50))}
+    evidence = VideoAnalysis(CropAnalysis(1280, 720, edges),
+                             recommendation([i // 2 for i in range(40)]), 51, 1, None)
+    plan = plan_delivery(Path("capture.mkv"), evidence, mkv=True, display_aspect=selected)
+    assert "2.20:1 (11:5) (assuming square pixels)" in plan.aspect_suggestion
+    assert "crop=1280:584:0:86:exact=1" in plan.command[plan.command.index("-vf") + 1]
+    if tag:
+        assert plan.command[plan.command.index("-aspect") + 1] == tag
+        preview = build_preview_command(plan.command)
+        assert preview[preview.index("-vf") + 1].endswith("setdar=" + tag.replace(":", "/"))
+    else:
+        assert "-aspect" not in plan.command
+
+
 def test_inconclusive_cadence_expands_sample_once(monkeypatch):
     calls = []
     still = list(synthetic_frames([0] * 40))
@@ -108,12 +154,21 @@ def test_inconclusive_cadence_expands_sample_once(monkeypatch):
     monkeypatch.setattr("vhs_ffmpeg_plan.sample_luma_windows", sample)
     monkeypatch.setattr("vhs_ffmpeg_plan.analyze_crop_video", lambda *_args, **_kwargs: None)
     monkeypatch.setattr("vhs_ffmpeg_plan._source_sar", lambda _path: None)
-    result = analyze_video(Path("capture.mkv"), seed=4)
+    stages = []
+    result = analyze_video(Path("capture.mkv"), seed=4, progress=stages.append)
     assert len(calls) == 2
     assert calls[1]["exclude"] == [(0, 20)]
     assert calls[1]["seed"] == 5
     assert (result.cadence_frames, result.cadence_windows, result.cadence_extra_windows) == (40, 2, 1)
     assert result.cadence.kind == "progressive"
+    assert result.cadence.window_counts == {"leave as-is": 1}
+    assert result.cadence_replaced_windows == 1
+    assert stages == [
+        "Sampling video cadence",
+        "Sampling extra cadence windows (1 of 3)",
+        "Measuring crop and subtitle boundaries",
+        "Checking audio channels",
+    ]
 
 
 def test_inconclusive_cadence_stops_after_three_extra_rounds(monkeypatch):
@@ -133,6 +188,7 @@ def test_inconclusive_cadence_stops_after_three_extra_rounds(monkeypatch):
     assert calls == [4, 5, 6, 7]
     assert (result.cadence_windows, result.cadence_extra_windows) == (4, 3)
     assert result.cadence.action.startswith("inconclusive")
+    assert result.cadence_replaced_windows == 0
 
 
 @pytest.mark.parametrize(("bottom_first", "order"), [(False, "tff"), (True, "bff")])
@@ -140,7 +196,9 @@ def test_fieldmatch_precedes_crop(bottom_first, order):
     cadence = recommendation([(i + 1) // 2 for i in range(40)], bottom_first=bottom_first)
     result = build_video_parameters(crop(), cadence)
     assert result.filters[0] == f"fieldmatch=order={order}:combmatch=full"
-    assert result.filters[1].startswith("crop=")
+    assert result.filters[1] == "bwdif=mode=send_frame:parity=auto:deint=interlaced"
+    assert result.filters[2].startswith("crop=")
+    assert not result.doubles_frame_rate
 
 
 def test_deinterlacing_review_requires_override_and_can_keep_cuda_cleanup():

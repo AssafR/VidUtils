@@ -1,5 +1,25 @@
+from pathlib import Path
+from types import SimpleNamespace
+
 from interlacing_recommendation import InterlacingRecommendation
-from vhs_review_app import cadence_dropdown_guidance
+from path_utils import native_path_text
+from vhs_review_app import ReviewApp, cadence_dropdown_guidance
+
+
+def test_native_path_text_preserves_empty_and_relative_input():
+    assert native_path_text("") == ""
+    assert native_path_text("captures/../Movie with spaces.ts") == str(
+        Path("captures", "..", "Movie with spaces.ts"))
+
+
+def test_browse_puts_native_path_in_source_box(monkeypatch):
+    selected = "G:/Manual Recordings/Movie_20260315.ts"
+    monkeypatch.setattr("vhs_review_app.filedialog.askopenfilename", lambda **_: selected)
+    events = []
+    app = SimpleNamespace(path=SimpleNamespace(set=events.append),
+                          start=lambda: events.append("start"))
+    ReviewApp.browse(app)
+    assert events == [str(Path(selected)), "start"]
 
 
 def test_top_first_evidence_names_dropdown_choice_and_sample_count():
