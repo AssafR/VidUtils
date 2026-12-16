@@ -262,7 +262,12 @@ def test_eta_tqdm_closes_when_progress_overshoots_total() -> None:
 
 @pytest.mark.parametrize(
     ("window_options", "file_duration_s", "expected_cuts"),
-    [({}, 34.0, [4.0]), ({}, 33.5, []), ({"match_window_s": 0.0}, 34.0, [0.0, 2.5])],
+    [
+        ({}, 34.0, [4.0]),
+        ({}, 33.5, []),
+        ({"min_tail_s": None}, 4.01, [4.0]),
+        ({"match_window_s": 0.0}, 34.0, [0.0, 2.5]),
+    ],
 )
 @pytest.mark.parametrize("reference_order", ["exact", "adaptive"])
 def test_find_reference_matches_skips_forward_from_each_match(
@@ -375,7 +380,7 @@ def test_find_reference_matches_skips_forward_from_each_match(
     assert counts == (
         {str(references[2].resolve()): len(expected_cuts)} if expected_cuts else {}
     )
-    if not window_options:
+    if "match_window_s" not in window_options:
         assert Container.seek_calls == []
         return
 

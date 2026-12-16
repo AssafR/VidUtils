@@ -368,6 +368,7 @@ def find_reference_matches(
     start_at_s: float = 0.0,
     stop_at_s: float | None = None,
     max_matches: int | None = None,
+    min_tail_s: float | None = MIN_FINAL_BLOCK_SECONDS,
     on_match: Callable[[ReferenceMatch], None] | None = None,
     reference_order: str = "exact",
     hot_accept_threshold: float | None = None,
@@ -382,7 +383,8 @@ def find_reference_matches(
     A frame matches if its distance to any reference is at or below the
     threshold. Timestamps are relative to the video stream. Once a window
     closes, call ``on_match`` with its selected hit and skip ahead from that hit.
-    Omit cuts that would leave less than 30 seconds before a known EOF.
+    Omit cuts that would leave less than `min_tail_s` before a known EOF.
+    Pass None to report matches without the final-block constraint.
     """
     if not references:
         raise ValueError("at least one reference image is required")
@@ -412,6 +414,8 @@ def find_reference_matches(
         raise ValueError("stop_at_s must be greater than start_at_s")
     if max_matches is not None and max_matches <= 0:
         raise ValueError("max_matches must be greater than zero")
+    if min_tail_s is not None and (not math.isfinite(min_tail_s) or min_tail_s < 0):
+        raise ValueError("min_tail_s must be finite and non-negative, or None")
 
     use_prepared_comparison = distance_method is calculate_mse_between_frames
     if use_prepared_comparison:
@@ -485,7 +489,8 @@ def find_reference_matches(
             def record_match(match: ReferenceMatch, reference_index: int) -> None:
                 nonlocal hot_batch, cold_batch
                 cut_s = round(match.timestamp_s * 1000) / 1000
-                if end_of_file_s is not None and cut_s > end_of_file_s - MIN_FINAL_BLOCK_SECONDS:
+                if (min_tail_s is not None and end_of_file_s is not None
+                        and cut_s > end_of_file_s - min_tail_s):
                     return
                 matches.append(match)
                 if reference_stats is not None:
