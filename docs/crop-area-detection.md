@@ -368,8 +368,11 @@ median brightness of at most 35 and a 90th-to-10th percentile spread of
 at most 12, on the decoded 0–255 scale. It looks for a sustained transition
 into picture, with at least four textured or brighter columns out of five.
 The extra crop needs agreement within three pixels of the median candidate
-depth in at least five frames and 60% of the usable measurements. The
-cropper uses the shallowest agreeing depth. The existing black and noise
+depth in at least five frames and 60% of the usable measurements. If that
+fails, the detector checks whether the same number of measurements fit
+within one 12-pixel range, which can occur when a soft transition shifts
+the measured boundary. The cropper uses the shallowest agreeing depth.
+The existing black and noise
 measurements still cover thin or irregular capture borders.
 
 ### Letterboxed episodes with full-frame inserts

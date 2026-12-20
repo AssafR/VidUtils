@@ -245,6 +245,13 @@ def resolve_crop(evidence: CropEvidence, *, logos: Iterable[LogoMark] = (),
             if supported.size >= 5:
                 center = int(np.median(supported))
                 agreeing = supported[np.abs(supported - center) <= 3]
+                if agreeing.size * 5 < len(depths) * 3:
+                    # A soft or noisy transition can move the measured
+                    # boundary by a few columns. Pool only nearby depths.
+                    ordered = np.sort(supported)
+                    ends = np.searchsorted(ordered, ordered + 12, side="right")
+                    start = int(np.argmax(ends - np.arange(ordered.size)))
+                    agreeing = ordered[start:ends[start]]
                 if agreeing.size >= 5 and agreeing.size * 5 >= len(depths) * 3:
                     inset = int(np.min(agreeing))
                     depths += agreeing.tolist()

@@ -140,6 +140,11 @@ def test_recurring_gray_side_bars_and_dark_scene_with_no_fixed_boundary():
     assert result.edges["left"].recommended_crop >= 22
     assert result.edges["right"].recommended_crop >= 30
 
+    for index, frame in enumerate(gray_bars):
+        frame[:, -41 if index < 5 else -32:] = 25
+    result = analyze_crop_frames(gray_bars)
+    assert 30 <= result.edges["right"].recommended_crop <= 32
+
     for depth, frame in enumerate(frames):
         frame[:, :4 + depth * 5] = 23
     assert analyze_crop_frames(frames).edges["left"].recommended_crop == 0
