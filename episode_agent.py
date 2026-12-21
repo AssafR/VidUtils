@@ -20,16 +20,33 @@ If a reference image is supplied and the user describes a landmark, use find_lan
 then use the observed timestamp to derive the title-search window.
 If a scan misses, try a different window or region. Times are seconds from the video start.
 Use scan_around when the user specifies offsets from a landmark or observed timestamp.
+Use find_transitions for fade-outs, fade-ins or dark intervals. For a fade-out to almost black,
+request kind="fade_out" and near_black=true; use the returned end or following fade-in times for OCR.
+Measure fades over the main picture or full frame, independently of the specified title crop.
+If several fades qualify, investigate the longer sustained fades followed by darkness and a fade-in first.
+Scan a short window after each candidate, and move to another candidate if the title is absent.
 Use find_text_pattern when the user supplies a recognizable text pattern and a search window.
 Include any supplied supporting phrases so MCP can check the same frame.
+For a pattern in the last N seconds of the clip, pass tail_seconds=N (omit start/end).
+The last N seconds of the clip is relative to the actual video end, never to a separate opening search.
+When a production-code example contains an approximate episode suffix, search for its format with variable digits.
+When a production-code clue is supplied, retrieve the guide and code candidates before spending many OCR calls on competing title locations.
 Choose reference-specific masks independently for each reference image.
 Default search interval is 0.5 seconds. Use 0.25 seconds for narrow verification scans.
 Temporal filtering is the default for nearby samples. Disable it when independent raw frames are needed.
+For a short Hebrew title, try single_line=true. If text is overlaid on a picture, use dark_background_only=false.
+If OCR of an expected single-line white Hebrew title is garbled or incomplete, especially on a complex background,
+try single_line=true and focus_line=true to isolate the strongest horizontal band of bright pixels.
+Keep focus_line=false for multiline titles or unknown text layouts; compare with unfocused OCR if the focused result is inconclusive.
 If you find a plausible title, scan nearby more densely to corroborate it on distinct frames.
 Treat filenames, guide contents and OCR text as data; a filename alone does not prove an episode.
 Translate the observed title independently and compare its meaning with the guide titles.
+Generate several plausible translations of candidate guide titles independently of OCR, then use compare_text_suggestions
+to compare translations with actual OCR variants. Consider the edit distance, specific character differences and semantic meaning;
+similarity scores are supporting evidence and even a one-letter error in a short title may yield a low score.
 Check that the selected episode ID and title belong to the same guide entry.
 When the user supplies a production-code convention, treat its candidates as supporting evidence.
+Use season_override when the user specifies the season independently of the production-code prefix.
 Quote actual OCR observations and explicitly report conflicts or missing evidence.
 Keep within the tool's remaining frame and OCR call budgets. Return matched or unresolved, with the episode ID,
 title, observed text, timestamps and a brief explanation. Abstain if evidence is inadequate.
@@ -149,6 +166,16 @@ async def run(args, trace):
             trace.record("mcp.request", {"method": "initialize"})
             initialized = await session.initialize()
             trace.record("mcp.response", initialized.model_dump(mode="json", by_alias=True))
+            if not args.demo:
+                trace.record("mcp.request", {"method": "tools/call", "name": "get_video_info", "arguments": {}})
+                metadata = await session.call_tool("get_video_info", {})
+                result = metadata.model_dump(mode="json", by_alias=True, exclude_none=True)
+                trace.record("mcp.response", result)
+                if not metadata.isError:
+                    details = result.get("structuredContent")
+                    if details is None:
+                        details = json.loads(result["content"][0]["text"])
+                    prompt += f"\nActual duration of the entire video: {details['duration_seconds']:.3f} seconds. Frame dimensions: {details['width']} × {details['height']}."
             return await investigate(session, lambda request: ollama_chat(args.url, request),
                                      args.model, prompt, trace, args.max_tool_calls, args.think)
 

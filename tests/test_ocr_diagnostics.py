@@ -41,3 +41,14 @@ def test_bright_single_line_crops_and_restores_box():
     read = bright_single_line(recognize)
     assert list(read(image)) == [TextLine("title", (20, 15, 80, 31), .9)]
     assert list(read(np.zeros_like(image))) == []
+def test_bright_text_line_focus_excludes_distant_artifacts():
+    import cv2
+    import numpy as np
+    from ocr_diagnostics import bright_text_line_focus_crop
+
+    image = np.zeros((120, 240, 3), dtype=np.uint8)
+    cv2.rectangle(image, (3, 5), (8, 110), (255, 255, 255), -1)
+    cv2.putText(image, "TITLE", (75, 65), cv2.FONT_HERSHEY_SIMPLEX, 1, (255,) * 3, 2)
+    crop, bounds = bright_text_line_focus_crop(image)
+    assert bounds[0] > 30 and bounds[1] > 20 and bounds[3] < 105
+    assert crop.max() == 255

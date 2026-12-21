@@ -28,11 +28,12 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
     if not demo:
         # Initialize native video libraries before the MCP stdio event loop starts.
         with redirect_stdout(sys.stderr):
-            from episode_title_finder import Region, scan_text as read_text
+            from episode_title_finder import Region, compare_text_suggestions as score_text, scan_text as read_text
             from search_episode_title import load_engines, load_hebrew_engines
-            from ocr_diagnostics import bright_single_line_crop
+            from ocr_diagnostics import bright_single_line_crop, bright_text_line_focus_crop
             from locate_breaks import find_reference_matches
             from video_sampling import sample_video
+            from video_probes import scan_transitions, track_glyphs, composite_glyphs_with_samples
             import cv2
             import av
     server = FastMCP("Episode Finder")
@@ -51,6 +52,7 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
     single_line_engine = None
     remaining_frames = 960
     remaining_ocr_calls = 240
+    observed_text = set()
 
     def video_duration():
         if demo:
@@ -70,6 +72,43 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
         if guide_result is None:
             guide_result = load_epguides(str(guide), season, refresh=refresh_guide)
         return guide_result
+
+    if not demo:
+        @server.tool()
+        def compare_text_suggestions(suggestions: list[str], observations: dict[str, list[str]],
+                                     max_results: int = 5, rank_by: str = "similarity") -> dict:
+            """Compare proposed text (including translations) with actual OCR variants.
+
+            Pass several plausible translations of one guide title, and a mapping
+            of observation IDs to actual OCR strings. Returns the best suggestion
+            per observation and the best observation for every suggestion, ranked
+            by normalized character similarity (0 to 1), and the differing
+            character sequences. edit_distance is the minimum number of single
+            character insertions, deletions or substitutions (Levenshtein);
+            edit_similarity is 1 minus that distance divided by the longer
+            normalized string length. Set rank_by='edit_similarity' to use it
+            for ranking, or 'similarity' (default) for SequenceMatcher.
+            Punctuation and case are
+            normalized. Use scores as supporting evidence: a short string can
+            have low similarity after just one OCR mistake, and a high similarity
+            can occur by chance. This tool does not translate or identify episodes.
+            """
+            return {"suggestions": suggestions, **score_text(suggestions, observations, max_results, rank_by)}
+
+        @server.tool()
+        def get_video_info() -> dict:
+            """Return the actual video duration in seconds and frame dimensions.
+
+            Use duration_seconds as the end of the entire recording, independently
+            of any search window. Tail-relative queries calculate offsets from it.
+            """
+            with av.open(str(video)) as container:
+                stream = container.streams.video[0]
+                duration = (float(stream.duration * stream.time_base) if stream.duration is not None
+                            else float(container.duration / av.time_base) if container.duration is not None else None)
+                if duration is None or not isfinite(duration) or duration <= 0:
+                    raise ValueError("Video duration is unavailable")
+                return {"duration_seconds": duration, "width": stream.width, "height": stream.height}
 
     def match_landmark(image_path, start, end, interval, mse_threshold, ignore_y_band):
         if (not all(map(isfinite, (start, end, interval, mse_threshold)))
@@ -153,22 +192,162 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
 
     if not demo:
         @server.tool()
-        def production_code_candidates(code: str, tolerance: int = 2, allow_ocr_substitutions: bool = False) -> dict:
+        def scan_persistent_text(start: float, end: float, region: tuple[float, float, float, float],
+                                 language: str, interval: float = .2, min_frames: int = 3,
+                                 max_tracks: int = 5) -> dict:
+            """Find persistent bright text-like strokes in a bounded window and OCR each complete track.
+
+            Useful for a short white title over moving video. Track stable strokes
+            across frames, composite each track, focus the strongest horizontal line,
+            then recognize both bright-on-dark and dark-on-bright polarity variants.
+            Returns the actual contributing sample times, boxes, OCR strings and saved
+            crops. A composite is one observation, not independent raw-frame evidence.
+            The region must be normalized; the search lasts at most 30 seconds.
+            """
+            nonlocal remaining_frames, remaining_ocr_calls, single_line_engine
+            x0, y0, x1, y1 = region
+            if not (all(map(isfinite, (start, end, interval))) and 0 <= start < end and end-start <= 30 and
+                    interval >= .1 and 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1 and
+                    language in ("he", "en") and 2 <= min_frames <= 120 and 1 <= max_tracks <= 10):
+                raise ValueError("Invalid persistent-text window, region, language or track settings")
+            tracks = sorted(track_glyphs(video, (start, end), patch=region, interval=interval, min_frames=min_frames),
+                            key=lambda track: (-track.frame_count, track.start))[:max_tracks]
+            observations, evidence = [], []
+            frames = calls = 0
+            if tracks and language not in engines:
+                with redirect_stdout(sys.stderr):
+                    if language == "he":
+                        engines["he"], single_line_engine = load_hebrew_engines(extractor, device)
+                    else:
+                        engines.update(load_engines(extractor, {language}, device))
+            engine = single_line_engine if language == "he" else engines.get(language)
+
+            def save(image, label, seconds):
+                if evidence_dir is None:
+                    return None
+                evidence_dir.mkdir(parents=True, exist_ok=True)
+                name = f"persistent-{seconds:.3f}-{label}-{uuid4().hex[:8]}.png"
+                ok, encoded = cv2.imencode(".png", image)
+                if not ok:
+                    return None
+                with (evidence_dir / name).open("xb") as stream:
+                    stream.write(encoded.tobytes())
+                return f"{evidence_dir.name}/{name}"
+
+            for track in tracks:
+                if remaining_frames - frames < 2 or remaining_ocr_calls - calls < 1:
+                    break
+                try:
+                    composite, samples = composite_glyphs_with_samples(video, (track.start, track.end), patch=region,
+                        interval=interval, max_frames=min(120, remaining_frames-frames))
+                except ValueError:
+                    continue
+                frames += len(samples)
+                seconds, pts, (height, width) = samples[len(samples)//2]
+                source_seconds = [sample[0] for sample in samples]
+                composite_file = save(composite, "composite", seconds)
+                prepared = bright_text_line_focus_crop(255-composite)
+                if prepared is None:
+                    continue
+                crop, (left, top, _, _) = prepared
+                for polarity, image in (("bright", crop), ("dark", 255-crop)):
+                    if remaining_ocr_calls - calls < 1:
+                        break
+                    calls += 1
+                    filename = save(image, polarity, seconds)
+                    entry = {"file": filename, "seconds": seconds, "method": "temporal", "composite_file": composite_file}
+                    if filename:
+                        evidence.append(entry)
+                    with redirect_stdout(sys.stderr):
+                        lines = list(engine(image))
+                    if lines:
+                        dx, dy = floor(x0*width)+left, floor(y0*height)+top
+                        observations.append({"seconds": seconds, "pts": pts, "language": language,
+                            "source_seconds": source_seconds, "method": "temporal", "polarity": polarity,
+                            "evidence_file": filename, "lines": [{"text": line.text, "confidence": line.confidence,
+                            "box": [line.box[0]+dx, line.box[1]+dy, line.box[2]+dx, line.box[3]+dy]} for line in lines]})
+            remaining_frames -= frames
+            remaining_ocr_calls -= calls
+            observed_text.update(line["text"].upper() for obs in observations for line in obs["lines"])
+            return {"requested_window": [start, end], "scanned_window": [start, end], "region": region,
+                    "language": language, "interval": interval, "temporal": True, "single_line": language == "he",
+                    "tracks": [asdict(track) for track in tracks], "observations": observations, "evidence": evidence,
+                    "sampled_frames": frames, "ocr_calls": calls, "remaining_frames": remaining_frames,
+                    "remaining_ocr_calls": remaining_ocr_calls, "simulated": False}
+
+        @server.tool()
+        def find_transitions(start: float, end: float, kind: str = "any",
+                             region: tuple[float, float, float, float] = (0, 0, 1, 1),
+                             interval: float = .08, near_black: bool = False,
+                             dark_luma: float = 10, min_duration: float = .4,
+                             min_luma_change: float = 12, max_results: int = 50) -> dict:
+            """Find candidate fade-outs, fade-ins and sustained dark intervals within absolute seconds.
+
+            For a fade-out to almost black, use kind='fade_out', near_black=true;
+            dark_luma is the maximum final mean brightness (0–255). A fade-in to/from
+            darkness uses the initial brightness. Ordinary brightness ramps can also
+            resemble fades: compare the returned start/end luminance and timing.
+            Search up to 600 seconds per call. Region is a normalized rectangle;
+            measure fade brightness over the main picture or whole frame, independently
+            of the region in which text is expected. Longer sustained ramps are returned first.
+            The result includes actual transition times and nearby dark/fade-in events
+            after a fade-out. No OCR budget is consumed.
+            """
+            x0, y0, x1, y1 = region
+            if not (all(map(isfinite, (start, end, interval, dark_luma, min_duration, min_luma_change))) and
+                    0 <= start < end and end - start <= 600 and interval >= .04 and
+                    0 <= dark_luma <= 255 and min_duration > 0 and min_luma_change > 0 and
+                    0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1 and 1 <= max_results <= 200 and
+                    kind in ("any", "fade_out", "fade_in", "dark_interval")):
+                raise ValueError("Specify a valid bounded transition search, region, thresholds and event kind")
+            events = scan_transitions(video, (start, end), patch=region, interval=interval,
+                                      dark_luma=dark_luma, min_duration=min_duration,
+                                      min_luma_change=min_luma_change)
+            selected = [event for event in events if (kind == "any" or event.kind == kind) and
+                        (not near_black or event.kind == "dark_interval" or
+                         (event.end_luma if event.kind == "fade_out" else event.start_luma) <= dark_luma)]
+            selected.sort(key=lambda event: (-(event.end - event.start), event.start))
+            observations = []
+            for event in selected[:max_results]:
+                result = asdict(event)
+                if event.kind == "fade_out":
+                    result["following_dark_intervals"] = [asdict(other) for other in events
+                        if other.kind == "dark_interval" and other.start <= event.end + 1 and other.end >= event.end - .5]
+                    result["following_fade_ins"] = [asdict(other) for other in events
+                        if other.kind == "fade_in" and event.end - .1 <= other.start <= event.end + 5 and
+                        (not near_black or other.start_luma <= dark_luma)]
+                observations.append(result)
+            return {"requested_window": [start, end], "kind": kind, "region": region, "interval": interval,
+                    "near_black": near_black, "dark_luma": dark_luma, "events": observations,
+                    "total_matches": len(selected), "hit_limit_reached": len(selected) > max_results}
+
+        @server.tool()
+        def production_code_candidates(code: str, tolerance: int = 2, allow_ocr_substitutions: bool = False,
+                                       season_override: int | None = None) -> dict:
             """Suggest episode IDs for a production code under a user-supplied numbering convention.
 
-            Use only when the operator has said initial digits mean season and
-            final two digits mean an approximate episode number (e.g. 4ADH14).
+            Use when the operator says final two digits mean an approximate episode
+            number. If initial digits encode the season (e.g. 4ADH14), omit
+            season_override. If the prefix is unrelated to season (e.g. 5V05),
+            pass the operator's explicit season as season_override.
             Return guide entries within tolerance episodes, not a definitive ID.
             Set allow_ocr_substitutions=true when the last two characters must be
-            digits and OCR may confuse I with 1 or O with 0. The raw code is retained.
+            digits and OCR may confuse I/1, O/0, S/5 or Z/2. The raw code is retained.
             """
             normalized = code.strip().upper()
-            if allow_ocr_substitutions and re.fullmatch(r"\d+[A-Z]+[0-9IO]{2}", normalized):
-                normalized = normalized[:-2] + normalized[-2:].translate(str.maketrans("IO", "10"))
-            match = re.fullmatch(r"(\d+)[A-Z]+(\d{2})", normalized)
-            if not match or not 0 <= tolerance <= 10:
+            if video is not None and not any(re.search(r"(?<![A-Z0-9])" + re.escape(normalized) + r"(?![A-Z0-9])", text)
+                                             for text in observed_text):
+                raise ValueError("This production code has not been observed by OCR in the current video. Search the actual text first; an example in the instructions is not evidence.")
+            prefix = r"\d+[A-Z]+" if season_override is None else r"[A-Z0-9]*[A-Z]"
+            if allow_ocr_substitutions and re.fullmatch(prefix + r"[0-9IOSZ]{2}", normalized):
+                normalized = normalized[:-2] + normalized[-2:].translate(str.maketrans("IOSZ", "1052"))
+            match = re.fullmatch(r"(\d+)[A-Z]+(\d{2})" if season_override is None else prefix + r"(\d{2})", normalized)
+            if not match or not 0 <= tolerance <= 10 or (season_override is not None and season_override <= 0):
                 raise ValueError("Expected digits, letters, two final digits and tolerance between 0 and 10")
-            nominal_season, nominal_episode = map(int, match.groups())
+            if season_override is None:
+                nominal_season, nominal_episode = map(int, match.groups())
+            else:
+                nominal_season, nominal_episode = season_override, int(match.group(1))
             guide = get_episode_list()
             candidates = []
             for episode in guide["episodes"]:
@@ -184,7 +363,7 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
     def scan_text_impl(start: float, region: tuple[float, float, float, float], language: str,
                   end: float | None = None, duration_seconds: float | None = None,
                   interval: float = .5, dark_background_only: bool = False, single_line: bool = False,
-                  temporal: bool = True, on_observation=None) -> dict:
+                  temporal: bool = True, focus_line: bool = False, on_observation=None) -> dict:
         """Read text in the current video. Start and end are absolute seconds from the video start.
 
         Specify either end (absolute timestamp) OR duration_seconds (length of
@@ -200,6 +379,13 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
         at least 90% of the full frame is near black (luma <= 45).
         Set single_line for a single bright Hebrew title on black. This tightly
         crops bright pixels and directly recognizes the whole line without text detection.
+        focus_line (default false) isolates the strongest horizontal band of
+        bright pixels before recognition. Requires single_line=true (Hebrew).
+        Try it for a short white title expected to occupy one line, especially
+        when ordinary OCR is garbled or incomplete on a complex background or
+        unrelated bright objects interfere with the crop. Avoid it for multiple
+        lines or unknown text layouts: it can discard useful text. If the focused
+        result is inconclusive, compare with OCR using focus_line=false.
         Temporal filtering is on by default: nearby samples within 0.75 seconds
         form a persistent-glyph composite. Sparse samples or an unreadable
         composite fall back to ordinary frame OCR. Set temporal=false for raw frames.
@@ -218,6 +404,8 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
             raise ValueError("Expected a nonempty normalized region and language en or he")
         if single_line and language != "he":
             raise ValueError("Single-line recognition is currently available for Hebrew")
+        if focus_line and not single_line:
+            raise ValueError("focus_line requires single_line recognition")
         if remaining_frames <= 0:
             raise ValueError("Investigation frame budget exhausted")
         if remaining_ocr_calls <= 0:
@@ -310,7 +498,7 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
                 found, frames, calls = read_text(video, (start, effective_end), [Region(language, region)],
                                                  selected, interval=interval, max_frames=limit,
                                                  dark_background_only=dark_background_only, temporal=temporal,
-                                                 prepare=bright_single_line_crop if single_line else None,
+                                                 prepare=(bright_text_line_focus_crop if focus_line else bright_single_line_crop) if single_line else None,
                                                  evidence_sink=save_input if evidence_dir is not None else None,
                                                  max_ocr_calls=remaining_ocr_calls, on_sample=record_sample,
                                                  on_observation=handle_observation if on_observation is not None else None)
@@ -318,12 +506,13 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
             observations = [asdict(item) for item in found]
         remaining_frames -= frames
         remaining_ocr_calls -= calls
+        observed_text.update(line["text"].upper() for observation in observations for line in observation["lines"])
         if (remaining_ocr_calls == 0 or stopped_early) and last_sample is not None:
             effective_end = min(effective_end, last_sample)
         return {"requested_window": [start, end], "scanned_window": [start, effective_end],
                 "region": region, "language": language, "interval": interval,
                 "dark_background_only": dark_background_only,
-                "single_line": single_line,
+                "single_line": single_line, "focus_line": focus_line,
                 "temporal": temporal, "evidence": evidence, "evidence_errors": evidence_errors,
                 "sampled_frames": frames, "ocr_calls": calls, "remaining_frames": remaining_frames,
                 "remaining_ocr_calls": remaining_ocr_calls,
@@ -332,9 +521,9 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
     def scan_text(start: float, region: tuple[float, float, float, float], language: str,
                   end: float | None = None, duration_seconds: float | None = None,
                   interval: float = .5, dark_background_only: bool = False, single_line: bool = False,
-                  temporal: bool = True) -> dict:
+                  temporal: bool = True, focus_line: bool = False) -> dict:
         return scan_text_impl(start, region, language, end, duration_seconds, interval,
-                              dark_background_only, single_line, temporal)
+                              dark_background_only, single_line, temporal, focus_line)
 
     scan_text.__doc__ = scan_text_impl.__doc__
     server.tool()(scan_text)
@@ -345,7 +534,7 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
                           interval: float = .25, supporting_text: list[str] | None = None,
                           support_region: tuple[float, float, float, float] = (0, 0, 1, 1),
                           minimum_support: int | None = None, minimum_confirmations: int = 1,
-                          min_confidence: float = .5) -> dict:
+                          min_confidence: float = .5, dark_background_only: bool = False) -> dict:
         """Find text matching a case-insensitive regular expression in a specified video region.
 
         Specify start/end absolute seconds OR tail_seconds relative to the video end.
@@ -358,6 +547,7 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
         Stop early when this requirement is met. Returns raw OCR, actual timestamps,
         supporting observations, unconfirmed hits and shared frame/OCR budget usage.
         No production-code convention or particular show is assumed.
+        Set dark_background_only=true for a first pass restricted to predominantly black frames.
         """
         if tail_seconds is not None:
             if start is not None or end is not None or not isfinite(tail_seconds) or not 0 < tail_seconds <= 120:
@@ -406,6 +596,7 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
             return any(len(frames) >= minimum_confirmations for frames in confirmed.values())
 
         result = scan_text_impl(start, region, language, end=end, interval=interval, temporal=False,
+                                dark_background_only=dark_background_only,
                                 on_observation=inspect_observation)
         result.update(pattern=pattern, tail_seconds=tail_seconds, supporting_text=phrases, minimum_support=required,
                       minimum_confirmations=minimum_confirmations, matches=hits,
@@ -414,24 +605,29 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
                       found=any(len(frames) >= minimum_confirmations for frames in confirmed.values()))
         return result
 
-    if reference is not None or closing_reference is not None:
+    if not demo or reference is not None or closing_reference is not None:
         @server.tool()
         def scan_around(center: float, before_seconds: float, after_seconds: float,
                         region: tuple[float, float, float, float], language: str, interval: float = .5,
                         dark_background_only: bool = False, single_line: bool = False,
-                        temporal: bool = True) -> dict:
+                        temporal: bool = True, focus_line: bool = False) -> dict:
             """Scan text around an observed timestamp, including frames before and after it.
 
             All times are seconds. For a title within ±20 seconds of a landmark,
             pass the landmark's exact seconds as center and 20 for each offset.
             MCP calculates the absolute time window. Use the same region, OCR and
             sampling options as scan_text. Both tools share the investigation budgets.
+            For an expected single-line white Hebrew title, try single_line=true
+            and focus_line=true if background objects cause garbled or incomplete
+            OCR. This isolates the strongest horizontal bright-pixel band. Leave
+            focus_line=false for multiple lines or unknown layouts, and compare
+            with unfocused OCR if the focused result is inconclusive.
             """
             if not all(isfinite(value) and value >= 0 for value in (center, before_seconds, after_seconds)):
                 raise ValueError("Expected a nonnegative center and before/after offsets in seconds")
             return scan_text(max(0, center - before_seconds), region, language, end=center + after_seconds,
                              interval=interval, dark_background_only=dark_background_only,
-                             single_line=single_line, temporal=temporal)
+                             single_line=single_line, temporal=temporal, focus_line=focus_line)
 
     return server
 

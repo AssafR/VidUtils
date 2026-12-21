@@ -27,6 +27,53 @@ def bright_single_line_crop(image):
     return np.ascontiguousarray(image[top:bottom, left:right]), (left, top, right, bottom)
 
 
+def bright_text_line_focus_crop(image):
+    """Focus recognition on the strongest horizontal bright-stroke band.
+
+    Intended for a region containing one short title plus unrelated persistent
+    edges. Measure foreground density away from the outer frame borders, then
+    crop the strongest row band with padding. No specific title position is assumed.
+    """
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    height, width = gray.shape
+    if height < 12 or width < 12:
+        return bright_single_line_crop(image)
+    margin = max(1, round(width * .05))
+    foreground = (gray > 140).astype(np.uint8)
+    middle = foreground[:, margin:width-margin]
+    band_height = min(height, max(12, round(height * .18)))
+    row_density = middle.sum(axis=1)
+    scores = np.convolve(row_density, np.ones(band_height), mode="valid")
+    if len(scores) == 0 or scores.max() < 25:
+        return None
+    top = int(scores.argmax())
+    band = middle[top:top+band_height]
+    active_columns = np.flatnonzero(band.any(axis=0))
+    if not len(active_columns):
+        return None
+    # Keep the dominant horizontal group, separated from distant picture edges.
+    groups = np.split(active_columns, np.flatnonzero(np.diff(active_columns) > max(8, round(width * .04))) + 1)
+    strongest = max(groups, key=lambda group: band[:, group[0]:group[-1]+1].sum())
+    group_left, group_right = int(strongest[0]), int(strongest[-1]) + 1
+    group = band[:, group_left:group_right]
+    density = group.sum(axis=1)
+    active_rows = np.flatnonzero(density >= max(2, density.max() * .2))
+    if not len(active_rows):
+        return None
+    row_start, row_end = int(active_rows[0]), int(active_rows[-1]) + 1
+    x, y, w, h = cv2.boundingRect(group[row_start:row_end])
+    x += group_left
+    y += row_start
+    if not w or not h:
+        return None
+    pad_x, pad_y = max(5, round(width * .024)), max(5, round(height * .06))
+    left = max(0, x + margin - pad_x)
+    right = min(width, x + margin + w + pad_x)
+    bottom = min(height, top + y + h + pad_y)
+    top = max(0, top + y - pad_y)
+    return np.ascontiguousarray(image[top:bottom, left:right]), (left, top, right, bottom)
+
+
 def bright_single_line(recognize: Engine) -> Engine:
     """Tightly crop bright letters on black and recognize one line without text detection."""
     def read(image):

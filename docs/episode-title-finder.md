@@ -161,6 +161,42 @@ OCR/frame budget. Actual recognizer text, timestamps, supporting observations,
 confidence, evidence files and unconfirmed hits are retained in the trace.
 The tool requires neither a reference image nor an episode-specific text format.
 
+### Fade-based investigation
+
+`find_transitions(start, end, kind="fade_out", near_black=true)` exposes the
+existing luminance-ramp detector. It returns actual candidate start/end times,
+brightness values, nearby dark intervals and following fade-ins. Longer sustained
+ramps appear first. Ordinary changes in scene brightness can still create false
+candidates. `scan_around` can examine text relative to any returned timestamp.
+The agent also obtains actual video duration from MCP before interpreting tail
+search windows. For an explicit season and a code whose prefix is unrelated to
+season, `production_code_candidates` accepts `season_override`.
+
+`scan_persistent_text` tracks glyphs across nearby frames, composites the
+tracked pixels and recognizes the focused text line in both polarities. It
+records the sampled frame times and optionally saves the OCR input images.
+For production codes, the OCR search accepts common character confusions.
+In the two episode-number positions, `I`, `O`, `S` and `Z` can be interpreted
+as `1`, `0`, `5` and `2` respectively. The raw observation is retained alongside
+the normalized code so the interpretation can be reviewed.
+
+`episode_planned_agent.py` is an optional evidence-checked workflow for human
+descriptions containing a fade, a title location and a closing production-code
+clue. Qwen extracts each clue in a separate structured request. The application
+executes the resulting MCP searches, then uses the same candidate-by-candidate
+reviewer with the actual OCR observations. The example code in the prompt only
+defines a pattern. Its final digits remain variable until OCR reads them.
+
+```powershell
+uv run --extra agent --extra ocr episode_planned_agent.py --video $video --guide https://epguides.com/BuffytheVampireSlayer/ --season 2 --extractor ../video-subtitle-extractor --instructions $description --output investigations/buffy-fade
+```
+
+The acquisition and model-review logs and stories are saved under the output
+directory. The production-code tool rejects a code that has not been observed by
+OCR in the current live-video session. OCR substitutions in numeric suffixes are
+interpreted only under the supplied production-code convention; raw text remains
+available in the trace.
+
 For production-code investigations with both landmarks and title OCR already
 recorded, `episode_candidate_review.py` provides a separate decision review using
 the same model. It groups adjacent similar OCR reads, requests an independent
@@ -169,6 +205,21 @@ model to choose actual evidence IDs. The reviewer resolves these IDs to the
 original OCR text and guide entry instead of relying on model-generated copies.
 It does not decode the video again or read previous model conclusions. The user
 supplies the case-specific title hints and the focus window.
+
+For each nearby guide title, Qwen first proposes plausible localized
+translations in two independent requests, one direct and one with reasoning
+enabled. Neither request sees the OCR. `compare_text_suggestions` takes those
+strings and actual OCR variants grouped by observation ID. MCP returns the
+best suggestion per observation and the best observation for each suggestion,
+with normalized character similarity, Levenshtein edit distance and explicit
+differences. Edit similarity is one minus edit distance divided by the longer
+normalized title length. MCP can rank by either similarity metric using
+`rank_by="similarity"` or `rank_by="edit_similarity"`. English OCR
+uses the original guide title directly. The candidate
+review and final decision use both the scores and semantic evidence. Short
+titles can have low scores after a single character error, and the quality of
+the generated translations affects the usefulness of this evidence. The trace
+records the suggestions, comparisons and original OCR separately.
 
 ```powershell
 uv run --extra agent --extra ocr episode_candidate_review.py --trace investigations/example/trace.jsonl --output investigations/example/review --language he --focus-seconds 8 --instructions "The Hebrew title is near the opening copyright landmark, between actor credits and spoken dialogue. Compare its actual meaning with the approximate production-code neighborhood."

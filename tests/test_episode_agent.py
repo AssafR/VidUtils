@@ -255,6 +255,111 @@ def test_production_code_is_approximate_guide_neighborhood(tmp_path):
     assert result["normalized_code"] == "4ADH12"
     assert result["nominal_episode"] == 12
 
+    async def other_numbering_convention():
+        return await server.call_tool("production_code_candidates", {
+            "code": "5VIO", "season_override": 4, "tolerance": 2, "allow_ocr_substitutions": True})
+
+    response = asyncio.run(other_numbering_convention())
+    blocks = response[0] if isinstance(response, tuple) else response
+    result = json.loads(blocks[0].text)
+    assert result["normalized_code"] == "5V10"
+    assert result["nominal_season"] == 4 and result["nominal_episode"] == 10
+    assert [episode["id"] for episode in result["candidates"]] == ["S04E10", "S04E11", "S04E12"]
+
+
+def test_find_transitions_filters_fades_to_dark_and_reports_following_events(tmp_path, monkeypatch):
+    from video_probes import Transition
+    import video_probes
+
+    calls = []
+
+    def scan(video, window, **kwargs):
+        calls.append((video, window, kwargs))
+        return (Transition("fade_out", 1, 2, 100, 55),
+                Transition("fade_out", 5, 6, 55, 8),
+                Transition("dark_interval", 5.9, 7, 9, 7),
+                Transition("fade_in", 7, 8, 7, 100))
+
+    monkeypatch.setattr(video_probes, "scan_transitions", scan)
+    guide = tmp_path / "guide.json"
+    guide.write_text('[{"id":"S02E01","title":"Title"}]', encoding="utf-8")
+    server = episode_mcp.make_server(video=Path("video.mkv"), guide=guide)
+
+    async def exercise():
+        response = await server.call_tool("find_transitions", {"start": 0, "end": 10, "kind": "fade_out", "near_black": True})
+        blocks = response[0] if isinstance(response, tuple) else response
+        return json.loads(blocks[0].text)
+
+    result = asyncio.run(exercise())
+    assert result["total_matches"] == 1
+    event, = result["events"]
+    assert event["start"] == 5 and event["end"] == 6
+    assert event["following_dark_intervals"][0]["end"] == 7
+    assert event["following_fade_ins"][0]["end"] == 8
+    assert calls[0][1] == (0, 10)
+    assert calls[0][2]["dark_luma"] == 10
+
+
+def test_planned_workflow_interprets_example_as_variable_code_format():
+    import re
+    from episode_planned_agent import production_pattern, validate_plan_step
+
+    expression = production_pattern("5V05")
+    assert re.fullmatch(expression, "5V07")
+    assert re.fullmatch(expression, "SV0I")
+    assert not re.fullmatch(expression, "5VABC")
+    result = validate_plan_step("title", {"language": "he", "region": "bottom_third", "after_seconds": 5})
+    assert result["region"] == [0, 2/3, 1, 1]
+    with pytest.raises(ValueError, match="duration"):
+        validate_plan_step("production", {"example_code": "5V05", "tail_seconds": 2525,
+                                         "region": "full_frame", "supporting_text": []})
+
+
+def test_production_code_requires_observation_in_live_video_session(tmp_path):
+    guide = tmp_path / "guide.json"
+    guide.write_text('[{"id":"S02E05","title":"Example"}]', encoding="utf-8")
+    server = episode_mcp.make_server(video=Path("dummy.mkv"), guide=guide)
+
+    async def exercise():
+        with pytest.raises(Exception, match="not been observed"):
+            await server.call_tool("production_code_candidates", {"code": "5V05", "season_override": 2})
+
+    asyncio.run(exercise())
+
+
+def test_persistent_text_uses_actual_track_samples_and_both_polarities(tmp_path, monkeypatch):
+    import cv2
+    import numpy as np
+    import search_episode_title
+    import video_probes
+    from episode_title_finder import TextLine
+    from video_probes import GlyphTrack
+
+    composite = np.full((80, 160, 3), 255, dtype=np.uint8)
+    cv2.putText(composite, "TITLE", (30, 45), cv2.FONT_HERSHEY_SIMPLEX, .7, (0, 0, 0), 2)
+    track = GlyphTrack(1, 2, (30, 30, 100, 45), 4, (1, 1.5, 2), 100, 5)
+    monkeypatch.setattr(video_probes, "track_glyphs", lambda *a, **kw: (track,))
+    monkeypatch.setattr(video_probes, "composite_glyphs_with_samples", lambda *a, **kw: (
+        composite, [(1, 10, (80, 160)), (1.5, 15, (80, 160)), (2, 20, (80, 160))]))
+    recognize = lambda crop: [TextLine("TITLE", (0, 0, crop.shape[1], crop.shape[0]), .9)]
+    monkeypatch.setattr(search_episode_title, "load_hebrew_engines", lambda *_: (recognize, recognize))
+    guide = tmp_path / "guide.json"
+    guide.write_text('[{"id":"S02E01","title":"Title"}]', encoding="utf-8")
+    server = episode_mcp.make_server(video=Path("dummy.mkv"), guide=guide, evidence_dir=tmp_path / "evidence")
+
+    async def exercise():
+        response = await server.call_tool("scan_persistent_text", {"start": 0, "end": 3,
+            "region": [0, 0, 1, 1], "language": "he"})
+        blocks = response[0] if isinstance(response, tuple) else response
+        return json.loads(blocks[0].text)
+
+    result = asyncio.run(exercise())
+    assert result["sampled_frames"] == 3 and result["ocr_calls"] == 2
+    assert [observation["polarity"] for observation in result["observations"]] == ["bright", "dark"]
+    assert all(observation["source_seconds"] == [1, 1.5, 2] and observation["method"] == "temporal"
+               for observation in result["observations"])
+    assert all((tmp_path / observation["evidence_file"]).exists() for observation in result["observations"])
+
 
 def test_scan_around_calculates_window_and_uses_common_budget(tmp_path):
     server = episode_mcp.make_server(demo=True, reference=tmp_path / "reference.png")
@@ -295,6 +400,102 @@ def test_candidate_review_groups_actual_reads_and_resolves_ids():
     assert choose_evidence({**selection, "title_run_id": "unresolved"}, guide, runs, candidates)["episode_id"] is None
 
 
+def test_compare_text_suggestions_mcp_preserves_ocr_and_character_differences(tmp_path):
+    guide = tmp_path / "guide.json"
+    guide.write_text(json.dumps([{"id": "S02E08", "title": "The Dark Age"}]), encoding="utf-8")
+    server = episode_mcp.make_server(guide=guide)
+
+    async def exercise():
+        response = await server.call_tool("compare_text_suggestions", {"suggestions": ["תקופה אפלה", "העידן האפל"],
+            "observations": {"T01": ["העידו האפל", "העידו האלי"], "T02": ["שלום"]}})
+        blocks = response[0] if isinstance(response, tuple) else response
+        return json.loads(blocks[0].text)
+
+    result = asyncio.run(exercise())
+    match = result["matches"][0]
+    assert match["observation_id"] == "T01"
+    assert match["observed_text"] == "העידו האפל"
+    assert match["suggestion"] == "העידן האפל"
+    assert match["similarity"] == pytest.approx(.9)
+    assert match["edit_distance"] == 1
+    assert match["edit_similarity"] == pytest.approx(.9)
+    assert match["differences"] == [{"observed": "ו", "suggested": "ן", "operation": "replace"}]
+    assert {item["suggestion"] for item in result["suggestion_matches"]} == {"תקופה אפלה", "העידן האפל"}
+
+    from episode_candidate_review import choose_evidence
+    episode = {"id": "S02E08", "title": "The Dark Age"}
+    run = {"id": "T01", "text": match["observed_text"], "seconds": 204.501}
+    selection = {"episode_id": episode["id"], "title_run_id": "T01", "raw_code": "unresolved", "explanation": "One substitution"}
+    answer = choose_evidence(selection, [episode], [run], [], [{"episode": episode, "matches": result["matches"]}])
+    assert answer["actual_title_text"] == "העידו האפל"
+    assert answer["translation_match"] == match
+
+
+def test_levenshtein_ranking_and_normalization():
+    from episode_title_finder import compare_text_suggestions, levenshtein_distance
+
+    assert levenshtein_distance("", "abc") == 3
+    assert levenshtein_distance("kitten", "sitting") == 3
+    assert levenshtein_distance("שד", "טד") == 1
+    assert levenshtein_distance("ביצים שרוחות", "ביצים סרוחות") == 1
+    result = compare_text_suggestions(["Ted!", "Teddy"], {"T01": ["TED"], "T02": ["Teddi"]},
+                                      rank_by="edit_similarity")
+    assert result["rank_by"] == "edit_similarity"
+    assert result["matches"][0]["edit_distance"] == 0
+    assert result["matches"][1]["edit_distance"] == 1
+    assert result["matches"][1]["edit_similarity"] == pytest.approx(.8)
+    assert result["matches"][1]["suggestion"] == "Teddy"
+
+
+def test_translation_review_proposes_before_seeing_ocr(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import episode_candidate_review
+    actual = "העידו האפל"
+    source = tmp_path / "trace.jsonl"
+    with source.open("w", encoding="utf-8") as stream:
+        trace = Trace(stream)
+        trace.record("mcp.request", {"name": "get_episode_list"})
+        trace.record("mcp.response", {"structuredContent": {"episodes": [{"id": "S02E08", "title": "The Dark Age"}]}})
+        trace.record("selected_transition", {"seconds": 201})
+        trace.record("mcp.request", {"name": "find_text_pattern"})
+        trace.record("mcp.response", {"structuredContent": {"tail_seconds": 20, "requested_window": [2480, 2500],
+                     "confirmed_matches": [{"text": "5V08"}]}})
+        trace.record("mcp.request", {"name": "scan_text"})
+        trace.record("mcp.response", {"structuredContent": {"language": "he", "observations": [
+                     {"seconds": 204, "lines": [{"text": actual, "confidence": .85}]}]}})
+
+    requests = []
+
+    def chat(url, request):
+        evidence = json.loads(request["messages"][-1]["content"])
+        requests.append(evidence)
+        if len(requests) == 1:
+            assert evidence == {"guide_title": "The Dark Age"}
+            answer = {"suggestions": ["תקופה אפלה", "העידן השחור"]}
+        elif len(requests) == 2:
+            assert evidence == {"guide_title": "The Dark Age"}
+            answer = {"literal": "העידן האפל", "natural_alternative": "תקופה אפלה",
+                      "synonym_alternative": "", "idiomatic_alternative": "", "name_transliteration": ""}
+        elif len(requests) == 3:
+            comparison = evidence["translation_comparison"]
+            assert comparison["suggestions"] == ["תקופה אפלה", "העידן השחור", "העידן האפל"]
+            assert comparison["matches"][0]["suggestion"] == "העידן האפל"
+            answer = {"title_run_id": "T01", "explanation": "One OCR substitution"}
+        else:
+            assert evidence["translation_comparisons"][0]["matches"][0]["observed_text"] == actual
+            answer = {"episode_id": "S02E08", "title_run_id": "T01", "raw_code": "5V08", "explanation": "One OCR substitution"}
+        return {"message": {"content": json.dumps(answer, ensure_ascii=False)}}
+
+    monkeypatch.setattr(episode_candidate_review, "ollama_chat", chat)
+    args = SimpleNamespace(trace=source, output=tmp_path / "review", language="he", focus_seconds=5,
+                           allow_tail_ocr=True, tolerance=2, season_override=2, model="test-model", url="unused", instructions="")
+    result = asyncio.run(episode_candidate_review.review(args))
+    assert len(requests) == 4
+    assert result["episode_id"] == "S02E08"
+    assert result["actual_title_text"] == actual
+    assert result["translation_match"]["suggestion"] == "העידן האפל"
+
+
 def test_candidate_review_requires_opt_in_to_tail_ocr_without_closing_match():
     from episode_candidate_review import collect_evidence
 
@@ -308,12 +509,12 @@ def test_candidate_review_requires_opt_in_to_tail_ocr_without_closing_match():
     events += exchange("find_closing_landmark", {"matches": [], "requested_window": [2470, 2500]})
     with pytest.raises(ValueError, match="closing match"):
         collect_evidence(events)
-    _, opening, closing, _, _, closing_window = collect_evidence(events, allow_tail_ocr=True)
+    _, opening, closing, _, _, closing_window, _ = collect_evidence(events, allow_tail_ocr=True)
     assert opening == [{"seconds": 200}]
     assert closing == []
     assert closing_window == [2470, 2500]
     events = events[1:-2] + exchange("find_text_pattern", {"tail_seconds": 30, "requested_window": [2470, 2500]})
-    _, _, closing, reference, _, closing_window = collect_evidence(events, allow_tail_ocr=True)
+    _, _, closing, reference, _, closing_window, _ = collect_evidence(events, allow_tail_ocr=True)
     assert not closing and reference is None and closing_window == [2470, 2500]
 
 

@@ -114,6 +114,58 @@ def normalize_title(text: str) -> str:
     return " ".join("".join(parts).split())
 
 
+def levenshtein_distance(left: str, right: str) -> int:
+    """Minimum number of single-character insertions, deletions or substitutions."""
+    previous = list(range(len(right) + 1))
+    for i, left_char in enumerate(left, 1):
+        current = [i]
+        for j, right_char in enumerate(right, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1,
+                               previous[j - 1] + (left_char != right_char)))
+        previous = current
+    return previous[-1]
+
+
+def compare_text_suggestions(suggestions: list[str], observations: dict[str, list[str]],
+                             max_results: int = 5, rank_by: str = "similarity") -> dict:
+    """Find the best observed group per suggestion and best suggestion per group."""
+    if not 1 <= max_results <= 100:
+        raise ValueError("max_results must be between 1 and 100")
+    if rank_by not in ("similarity", "edit_similarity"):
+        raise ValueError("rank_by must be similarity or edit_similarity")
+    normalized_suggestions = [(text, normalize_title(text)) for text in suggestions]
+    normalized_suggestions = [(text, normalized) for text, normalized in normalized_suggestions if normalized]
+    if not normalized_suggestions:
+        raise ValueError("Supply at least one nonempty text suggestion")
+    matches = []
+    by_suggestion = {}
+    for observation_id, variants in observations.items():
+        best = None
+        for observed in variants:
+            normalized_observed = normalize_title(observed)
+            if not normalized_observed:
+                continue
+            for suggestion, normalized_suggestion in normalized_suggestions:
+                comparison = SequenceMatcher(None, normalized_observed, normalized_suggestion, autojunk=False)
+                similarity = comparison.ratio()
+                distance = levenshtein_distance(normalized_observed, normalized_suggestion)
+                edit_similarity = 1 - distance / max(len(normalized_observed), len(normalized_suggestion))
+                changes = [{"observed": normalized_observed[a:b], "suggested": normalized_suggestion[c:d],
+                            "operation": operation}
+                           for operation, a, b, c, d in comparison.get_opcodes() if operation != "equal"]
+                match = {"observation_id": observation_id, "observed_text": observed, "suggestion": suggestion,
+                         "similarity": similarity, "edit_distance": distance,
+                         "edit_similarity": edit_similarity, "differences": changes}
+                if best is None or match[rank_by] > best[rank_by]:
+                    best = match
+                if suggestion not in by_suggestion or match[rank_by] > by_suggestion[suggestion][rank_by]:
+                    by_suggestion[suggestion] = match
+        if best is not None:
+            matches.append(best)
+    return {"rank_by": rank_by, "matches": sorted(matches, key=lambda match: -match[rank_by])[:max_results],
+            "suggestion_matches": sorted(by_suggestion.values(), key=lambda match: -match[rank_by])}
+
+
 def scan_text(video: Path, window: tuple[float, float], regions: Iterable[Region],
               engines: dict[str, Engine], *, interval: float = .5, max_frames: int = 240,
               dark_background_only: bool = False, temporal: bool = False,

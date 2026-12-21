@@ -122,10 +122,12 @@ def detect_transitions(trace, *, min_luma_change=12, min_duration=.2, dark_luma=
 
 
 def scan_transitions(video: Path, window: tuple[float, float], *,
-                     patch: Patch = FULL_FRAME, interval: float = .08):
+                     patch: Patch = FULL_FRAME, interval: float = .08,
+                     min_luma_change=12, min_duration=.2, dark_luma=10):
     trace = [(frame.seconds, float(gray_patch(frame.image, patch)[0].mean()))
              for frame in sample_video(video, *window, interval)]
-    return detect_transitions(trace)
+    return detect_transitions(trace, min_luma_change=min_luma_change, min_duration=min_duration,
+                              dark_luma=dark_luma)
 
 
 def composite_glyphs(video: Path, window: tuple[float, float], *, patch: Patch = FULL_FRAME,
@@ -134,19 +136,27 @@ def composite_glyphs(video: Path, window: tuple[float, float], *, patch: Patch =
 
     The returned BGR image uses patch-local coordinates at source resolution.
     """
+    return composite_glyphs_with_samples(video, window, patch=patch, interval=interval,
+                                         min_fraction=min_fraction, max_frames=max_frames)[0]
+
+
+def composite_glyphs_with_samples(video: Path, window: tuple[float, float], *, patch: Patch = FULL_FRAME,
+                                  interval: float = .2, min_fraction: float = .7, max_frames: int = 120):
+    """Build a glyph composite and retain actual source timestamps and PTS."""
     if not 0 < min_fraction <= 1 or max_frames < 2:
         raise ValueError("Expected a persistence fraction in (0, 1] and at least two frames")
     with_samples = sample_video(video, *window, interval)
+    samples = []
     try:
-        frames = [
-            gray_patch(frame.image, patch)[0]
-            for frame in islice(with_samples, max_frames)
-        ]
+        frames = []
+        for frame in islice(with_samples, max_frames):
+            frames.append(gray_patch(frame.image, patch)[0])
+            samples.append((frame.seconds, frame.pts, frame.image.shape[:2]))
     finally:
         with_samples.close()
     if len(frames) < 2:
         raise ValueError("At least two sampled frames are required to build a composite")
-    return composite_gray_frames(frames, min_fraction=min_fraction)
+    return composite_gray_frames(frames, min_fraction=min_fraction), samples
 
 
 def track_glyphs(video: Path, window: tuple[float, float], *,

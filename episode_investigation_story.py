@@ -37,6 +37,12 @@ def tool_result(payload):
 
 
 def describe_call(name, arguments, actor="The model"):
+    if name == "find_transitions":
+        return (f"{actor} asked MCP to find {arguments.get('kind', 'any')} transitions between "
+                f"{timestamp(arguments['start'])} and {timestamp(arguments['end'])}.")
+    if name == "scan_persistent_text":
+        return (f"{actor} asked MCP to track and recognize persistent text between "
+                f"{timestamp(arguments['start'])} and {timestamp(arguments['end'])}.")
     if name == "find_text_pattern":
         window = (f"the final {arguments['tail_seconds']} seconds" if arguments.get("tail_seconds") is not None
                   else f"{arguments.get('start')}–{arguments.get('end')} seconds")
@@ -65,6 +71,14 @@ def describe_call(name, arguments, actor="The model"):
 def describe_result(name, result):
     if isinstance(result, dict) and "error" in result:
         return f"MCP reported an error: {result['error']}"
+    if name == "find_transitions" and isinstance(result, dict) and "events" in result:
+        lines = [f"MCP found {result['total_matches']} candidate transitions using the requested brightness criteria."]
+        for event in result["events"]:
+            lines.append(f"- {event['kind']} {timestamp(event['start'])}–{timestamp(event['end'])}, "
+                         f"mean brightness {event['start_luma']:.1f} → {event['end_luma']:.1f}.")
+            for other in event.get("following_dark_intervals", []) + event.get("following_fade_ins", []):
+                lines.append(f"  - {other['kind']} {timestamp(other['start'])}–{timestamp(other['end'])}.")
+        return "\n".join(lines)
     if name in ("find_landmark", "find_closing_landmark") and isinstance(result, dict) and "matches" in result:
         start, end = result["requested_window"]
         lines = [f"MCP searched {timestamp(start)} to {timestamp(end)} for `{result['reference']}` "
@@ -84,7 +98,7 @@ def describe_result(name, result):
         if result.get("hit_limit_reached"):
             lines.append("The search reached its match limit.")
         return "\n\n".join(lines)
-    if name in ("scan_text", "scan_around", "find_text_pattern") and isinstance(result, dict) and "observations" in result:
+    if name in ("scan_text", "scan_around", "find_text_pattern", "scan_persistent_text") and isinstance(result, dict) and "observations" in result:
         observations = result["observations"]
         lines = [f"MCP sampled {result['sampled_frames']} frames, made {result['ocr_calls']} OCR calls, "
                  f"and had {result['remaining_frames']} frames left in the investigation budget."]
@@ -156,6 +170,22 @@ def describe_result(name, result):
             lines.extend([f"Interpreted OCR code as `{result['normalized_code']}` under the expected format.", ""])
         lines.extend(f"- {episode['id']} — {episode['title']}" for episode in result["candidates"])
         return "\n".join(lines)
+    if name == "compare_text_suggestions" and isinstance(result, dict) and "matches" in result:
+        lines = ["MCP compared the proposed translations with actual OCR variants.", "",
+                 "| OCR run | Actual OCR | Suggestion | Similarity | Edit distance | Edit similarity | Character differences |",
+                 "|---|---|---|---|---|---|---|"]
+        for match in result["matches"]:
+            changes = ", ".join(f"{change['observed'] or '∅'} → {change['suggested'] or '∅'}"
+                                for change in match["differences"]) or "Exact normalized match"
+            cells = [match["observation_id"], match["observed_text"], match["suggestion"],
+                     f"{match['similarity']:.1%}", str(match.get("edit_distance", "—")),
+                     f"{match['edit_similarity']:.1%}" if "edit_similarity" in match else "—", changes]
+            lines.append("| " + " | ".join(cell.replace("|", "\\|") for cell in cells) + " |")
+        if result.get("suggestion_matches"):
+            lines.extend(["", "Best OCR match for each suggested translation:", ""])
+            lines.extend(f"- {match['suggestion']} — {match['similarity']:.1%}, {match['observation_id']}: {match['observed_text']}"
+                         for match in result["suggestion_matches"])
+        return "\n".join(lines)
     return "MCP returned:\n\n```json\n" + json.dumps(result, ensure_ascii=False, indent=2) + "\n```"
 
 
@@ -165,6 +195,8 @@ def render_story(events):
     pending = None
     step = 0
     model_turn = 0
+    planned = False
+    replay = False
     seen_final = False
     first_time = last_time = None
     total_frames = total_ocr = 0
@@ -175,6 +207,9 @@ def render_story(events):
         if event == "mcp.start":
             if "--demo" in payload.get("args", []):
                 paragraphs.append("This investigation used simulated OCR and a simulated episode guide.")
+        elif event == "replay.source":
+            replay = True
+            paragraphs.append("The application reviewed actual observations from a saved investigation.")
         elif event == "ollama.request":
             model_turn += 1
             if model_turn == 1:
@@ -190,20 +225,26 @@ def render_story(events):
             message = payload["message"]
             if message.get("thinking"):
                 paragraphs.append("Model's recorded reasoning:\n\n" + message["thinking"])
-            if message.get("content") and message.get("tool_calls"):
+            if message.get("content") and (message.get("tool_calls") or replay):
                 paragraphs.append("Model: " + message["content"])
+        elif event == "plan":
+            planned = True
+            paragraphs.append("## Model's investigation plan\n\n```json\n" + json.dumps(payload, ensure_ascii=False, indent=2) + "\n```")
+        elif event == "selected_transition":
+            paragraphs.append(f"The application selected the actual {payload['kind']} ending at {timestamp(payload['seconds'])}.")
         elif event == "mcp.request" and payload["method"] == "tools/call":
             step += 1
             pending = payload["name"]
             arguments = payload.get("arguments", {})
             elapsed = (last_time - first_time).total_seconds()
+            actor = "The host reviewing saved observations" if replay else "The host executing the model's plan" if planned else "The model" if model_turn else "The host"
             paragraphs.append(f"## Step {step} — `{pending}` (+{elapsed:.1f}s)\n\n" +
-                              describe_call(pending, arguments, "The model" if model_turn else "The host") + "\n\n" +
+                              describe_call(pending, arguments, actor) + "\n\n" +
                               "Tool arguments: `" + json.dumps(arguments, ensure_ascii=False) + "`")
         elif event == "mcp.response" and pending:
             result = tool_result(payload)
             paragraphs.append(describe_result(pending, result))
-            if pending in ("scan_text", "scan_around", "find_text_pattern") and isinstance(result, dict):
+            if pending in ("scan_text", "scan_around", "find_text_pattern", "scan_persistent_text") and isinstance(result, dict):
                 total_frames += result.get("sampled_frames", 0)
                 total_ocr += result.get("ocr_calls", 0)
             pending = None
