@@ -1,0 +1,431 @@
+"""Exercise the real MCP transport with a deterministic stand-in for Ollama."""
+
+import asyncio
+import io
+import json
+from pathlib import Path
+import sys
+
+import pytest
+
+pytest.importorskip("mcp")
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+from episode_agent import Trace, investigate
+import episode_agent
+import episode_mcp
+from episode_investigation_story import read_events, render_story
+
+
+SERVER = Path(__file__).resolve().parents[1] / "episode_mcp.py"
+
+
+def tool_call(name, **arguments):
+    return {"message": {"role": "assistant", "content": "", "tool_calls": [
+        {"function": {"name": name, "arguments": arguments}}]}}
+
+
+def test_investigation_and_trace():
+    log = io.StringIO()
+    replies = iter([
+        tool_call("get_episode_list"),
+        tool_call("scan_text", start=60, end=89, interval=1, region=[0, .3, 1, .7], language="en"),
+        tool_call("scan_text", start=90, end=95, interval=1, region=[0, .3, 1, .7], language="en"),
+        {"message": {"role": "assistant", "content": "Matched S01E02 — Second Wind at 90 and 91 seconds."}},
+    ])
+    requests = []
+
+    def chat(request):
+        requests.append(json.loads(json.dumps(request)))
+        return next(replies)
+
+    async def exercise():
+        async with stdio_client(StdioServerParameters(command=sys.executable, args=[str(SERVER), "--demo"])) as streams:
+            async with ClientSession(*streams) as session:
+                await session.initialize()
+                answer = await investigate(session, chat, "fake-model", "Find the title", Trace(log))
+                assert "S01E02" in answer
+                invalid = await session.call_tool("scan_text", {"start": 20, "end": 10, "interval": 1,
+                                                                  "region": [0, 0, 1, 1], "language": "en"})
+                assert invalid.isError
+
+    asyncio.run(exercise())
+    assert {tool["function"]["name"] for tool in requests[0]["tools"]} == {"get_episode_list", "scan_text", "find_text_pattern"}
+    missed = json.loads(requests[2]["messages"][-1]["content"])
+    assert isinstance(missed, dict), missed
+    assert missed["observations"] == []
+    found = json.loads(requests[3]["messages"][-1]["content"])
+    assert [obs["seconds"] for obs in found["observations"]] == [90, 91, 92]
+    events = [json.loads(line) for line in log.getvalue().splitlines()]
+    assert sum(item["event"] == "mcp.request" for item in events) == 4
+    assert sum(item["event"] == "ollama.response" for item in events) == 4
+    assert events[-1]["payload"]["tool_calls"] == 3
+    story = render_story(read_events(io.StringIO(log.getvalue())))
+    assert "Find the title" in story
+    assert "No readable text was found" in story
+    assert story.index("No readable text was found") < story.index('"SECOND WIND"')
+    assert "S01E02" in story
+    assert "3 MCP tool calls, 4 model requests, 36 sampled frames, 36 OCR calls" in story
+    assert "Investigation incomplete" in render_story(events[:-1])
+
+
+def test_tool_budget():
+    async def exercise():
+        async with stdio_client(StdioServerParameters(command=sys.executable, args=[str(SERVER), "--demo"])) as streams:
+            async with ClientSession(*streams) as session:
+                await session.initialize()
+                answer = await investigate(session, lambda _: tool_call("get_episode_list"), "fake", "Find it",
+                                           Trace(io.StringIO()), max_tool_calls=1)
+                assert answer == "Unresolved: tool-call budget exhausted."
+    asyncio.run(exercise())
+
+
+def test_default_interval_and_separate_ocr_budget():
+    async def exercise():
+        async with stdio_client(StdioServerParameters(command=sys.executable, args=[str(SERVER), "--demo"])) as streams:
+            async with ClientSession(*streams) as session:
+                await session.initialize()
+                arguments = {"start": 0, "end": 120, "region": [0, .3, 1, .7], "language": "en"}
+                response = await session.call_tool("scan_text", arguments)
+                result = json.loads(response.content[0].text)
+                assert result["interval"] == .5
+                assert result["sampled_frames"] == result["ocr_calls"] == 240
+                assert result["scanned_window"] == [0, 119.5]
+                assert result["remaining_frames"] == 720
+                assert result["remaining_ocr_calls"] == 0
+                assert (await session.call_tool("scan_text", arguments)).isError
+    asyncio.run(exercise())
+
+
+def test_relative_scan_duration_uses_absolute_landmark_time():
+    server = episode_mcp.make_server(demo=True)
+
+    async def exercise():
+        return await server.call_tool("scan_text", {"start": 335, "duration_seconds": 30,
+                                                    "region": [0, 0, 1, 1], "language": "en"})
+
+    response = asyncio.run(exercise())
+    blocks = response[0] if isinstance(response, tuple) else response
+    result = json.loads(blocks[0].text)
+    assert result["requested_window"] == result["scanned_window"] == [335, 365]
+    assert result["sampled_frames"] == 61
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_agent_writes_story_automatically(tmp_path, monkeypatch, fails):
+    log = tmp_path / "investigation.jsonl"
+
+    async def fake_run(args, trace):
+        if fails:
+            raise RuntimeError("Model unavailable")
+        trace.record("final", {"answer": "Matched S01E02", "tool_calls": 0})
+        return "Matched S01E02"
+
+    monkeypatch.setattr(episode_agent, "run", fake_run)
+    argv = ["--demo", "--log", str(log)]
+    if fails:
+        with pytest.raises(RuntimeError, match="Model unavailable"):
+            episode_agent.main(argv)
+    else:
+        episode_agent.main(argv)
+    story = log.with_suffix(".md").read_text(encoding="utf-8")
+    assert log.exists()
+    assert ("Model unavailable" if fails else "Matched S01E02") in story
+
+
+def test_default_logs_are_grouped_by_investigation(tmp_path, monkeypatch):
+    async def fake_run(args, trace):
+        trace.record("final", {"answer": "Matched S01E02", "tool_calls": 0})
+        return "Matched S01E02"
+
+    monkeypatch.setattr(episode_agent, "run", fake_run)
+    monkeypatch.setattr(episode_agent, "INVESTIGATIONS_DIR", tmp_path / "investigations")
+    episode_agent.main(["--demo"])
+    episode_agent.main(["--demo"])
+    folders = list((tmp_path / "investigations").iterdir())
+    assert len(folders) == 2
+    for folder in folders:
+        assert {path.name for path in folder.iterdir()} == {"trace.jsonl", "story.md"}
+
+
+def test_mcp_episode_list_uses_epguides_once(monkeypatch):
+    calls = []
+    guide = {"source": "https://epguides.com/Example/", "season": 2, "cache_hit": True,
+             "episodes": [{"id": "S02E01", "title": "Second Wind"}]}
+
+    def load(source, season, *, refresh):
+        calls.append((source, season, refresh))
+        return guide
+
+    monkeypatch.setattr(episode_mcp, "load_epguides", load)
+    server = episode_mcp.make_server(guide=guide["source"], season=2)
+
+    async def exercise():
+        await server.call_tool("get_episode_list", {})
+        await server.call_tool("get_episode_list", {})
+
+    asyncio.run(exercise())
+    assert calls == [(guide["source"], 2, False)]
+
+
+def test_landmark_tool_reuses_locate_breaks(monkeypatch, tmp_path):
+    import locate_breaks
+
+    reference = tmp_path / "reference.png"
+    reference.touch()
+    calls = []
+
+    def match(video, references, **kwargs):
+        calls.append((video, references, kwargs))
+        return [locate_breaks.ReferenceMatch(50.5, references[0], 42.0)]
+
+    monkeypatch.setattr(locate_breaks, "find_reference_matches", match)
+    server = episode_mcp.make_server(video=Path("video.mkv"), guide="https://epguides.com/Example/",
+                                    reference=reference)
+
+    async def exercise():
+        return await server.call_tool("find_landmark", {"start": 0, "end": 120})
+
+    response = asyncio.run(exercise())
+    blocks = response[0] if isinstance(response, tuple) else response
+    result = json.loads(blocks[0].text)
+    assert result["matches"] == [{"seconds": 50.5, "distance": 42.0}]
+    assert calls[0][0:2] == (Path("video.mkv"), [reference])
+    assert calls[0][2]["start_at_s"] == 0 and calls[0][2]["stop_at_s"] == 120
+    assert calls[0][2]["sample_interval_s"] == .5 and calls[0][2]["min_tail_s"] is None
+
+
+def test_closing_landmark_uses_tail_and_mask(monkeypatch, tmp_path):
+    import av
+    import locate_breaks
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    reference = tmp_path / "closing.png"
+    reference.touch()
+    calls = []
+
+    def match(video, references, **kwargs):
+        calls.append((video, references, kwargs))
+        return [locate_breaks.ReferenceMatch(990.5, references[0], 42.0)]
+
+    monkeypatch.setattr(locate_breaks, "find_reference_matches", match)
+    container = SimpleNamespace(streams=SimpleNamespace(video=[SimpleNamespace(duration=None)]),
+                                duration=1000 * av.time_base)
+    monkeypatch.setattr(av, "open", lambda _: nullcontext(container))
+    server = episode_mcp.make_server(video=Path("video.mkv"), guide="https://epguides.com/Example/",
+                                    closing_reference=reference)
+
+    async def exercise():
+        return await server.call_tool("find_closing_landmark", {"ignore_y_band": [1/3, 2/3]})
+
+    response = asyncio.run(exercise())
+    blocks = response[0] if isinstance(response, tuple) else response
+    result = json.loads(blocks[0].text)
+    assert result["matches"] == [{"seconds": 990.5, "distance": 42.0}]
+    assert result["requested_window"] == [970, 1000]
+    assert calls[0][2]["ignore_y_band"] == (1/3, 2/3)
+    assert calls[0][2]["min_tail_s"] is None
+
+
+def test_production_code_is_approximate_guide_neighborhood(tmp_path):
+    guide = tmp_path / "guide.json"
+    guide.write_text(json.dumps([{"id": f"S04E{i:02d}", "title": str(i)} for i in range(10, 19)]), encoding="utf-8")
+    server = episode_mcp.make_server(guide=guide)
+
+    async def exercise():
+        return await server.call_tool("production_code_candidates", {"code": "4ADH12", "tolerance": 2})
+
+    response = asyncio.run(exercise())
+    blocks = response[0] if isinstance(response, tuple) else response
+    result = json.loads(blocks[0].text)
+    assert result["approximate"] is True
+    assert result["nominal_episode"] == 12
+    assert [episode["id"] for episode in result["candidates"]] == [f"S04E{i:02d}" for i in range(10, 15)]
+
+    async def ambiguous_code():
+        return await server.call_tool("production_code_candidates", {
+            "code": "4ADHI2", "tolerance": 2, "allow_ocr_substitutions": True})
+
+    response = asyncio.run(ambiguous_code())
+    blocks = response[0] if isinstance(response, tuple) else response
+    result = json.loads(blocks[0].text)
+    assert result["code"] == "4ADHI2"
+    assert result["normalized_code"] == "4ADH12"
+    assert result["nominal_episode"] == 12
+
+
+def test_scan_around_calculates_window_and_uses_common_budget(tmp_path):
+    server = episode_mcp.make_server(demo=True, reference=tmp_path / "reference.png")
+
+    async def exercise():
+        response = await server.call_tool("scan_around", {
+            "center": 92, "before_seconds": 2, "after_seconds": 1,
+            "region": [0, .3, 1, .7], "language": "en", "interval": 1})
+        blocks = response[0] if isinstance(response, tuple) else response
+        result = json.loads(blocks[0].text)
+        assert result["requested_window"] == [90, 93]
+        assert result["remaining_frames"] == 956
+        assert [obs["seconds"] for obs in result["observations"]] == [90, 91, 92]
+
+    asyncio.run(exercise())
+
+
+def test_candidate_review_groups_actual_reads_and_resolves_ids():
+    from episode_candidate_review import choose_evidence, text_runs
+
+    observations = [
+        {"seconds": 99.5, "text": "שיחרור", "language": "he", "confidence": .80},
+        {"seconds": 100.0, "text": "שיחרור", "language": "he", "confidence": .95},
+        {"seconds": 103.0, "text": "שיחרור", "language": "he", "confidence": .75},
+    ]
+    runs = text_runs(observations, 100, "he")
+    assert len(runs) == 2
+    assert runs[0]["count"] == 2
+    assert runs[0]["text"] == "שיחרור"
+    assert runs[0]["seconds"] == 100.0
+    guide = [{"id": "S04E14", "title": "Release"}]
+    candidates = [{"code": "4ADHI4", "normalized_code": "4ADH14", "candidates": guide}]
+    selection = {"episode_id": "S04E14", "title_run_id": "T01", "raw_code": "4ADHI4", "explanation": "Release"}
+    result = choose_evidence(selection, guide, runs, candidates)
+    assert result["actual_title_text"] == "שיחרור"
+    assert result["title_timestamp"] == 100.0
+    assert result["code_neighborhood_supports_title_match"]
+    assert choose_evidence({**selection, "title_run_id": "unresolved"}, guide, runs, candidates)["episode_id"] is None
+
+
+def test_candidate_review_requires_opt_in_to_tail_ocr_without_closing_match():
+    from episode_candidate_review import collect_evidence
+
+    def exchange(name, result):
+        return [{"event": "mcp.request", "payload": {"name": name}},
+                {"event": "mcp.response", "payload": {"structuredContent": result}}]
+
+    events = [{"event": "mcp.start", "payload": {"args": ["--closing-reference", "closing.png"]}}]
+    events += exchange("get_episode_list", {"episodes": [{"id": "S04E20", "title": "Sacrifice"}]})
+    events += exchange("find_landmark", {"matches": [{"seconds": 200}]})
+    events += exchange("find_closing_landmark", {"matches": [], "requested_window": [2470, 2500]})
+    with pytest.raises(ValueError, match="closing match"):
+        collect_evidence(events)
+    _, opening, closing, _, _, closing_window = collect_evidence(events, allow_tail_ocr=True)
+    assert opening == [{"seconds": 200}]
+    assert closing == []
+    assert closing_window == [2470, 2500]
+    events = events[1:-2] + exchange("find_text_pattern", {"tail_seconds": 30, "requested_window": [2470, 2500]})
+    _, _, closing, reference, _, closing_window = collect_evidence(events, allow_tail_ocr=True)
+    assert not closing and reference is None and closing_window == [2470, 2500]
+
+
+def test_find_text_pattern_confirms_support_on_same_frame_and_stops(tmp_path, monkeypatch):
+    import numpy as np
+    import episode_title_finder
+    import search_episode_title
+    from episode_title_finder import TextLine
+    from video_sampling import VideoSample
+
+    def samples(*args):
+        for i in range(6):
+            image = np.full((80, 100, 3), i * 20, dtype=np.uint8)
+            image[20:25, 30:35] = 255
+            yield VideoSample(float(i), i, image)
+
+    recognized = []
+
+    def recognize(crop):
+        frame = int(crop[0, 0, 0]) // 20
+        full = crop.shape[:2] == (80, 100)
+        recognized.append((frame, full))
+        text = ("Copyright All Rights Reserved" if frame >= 2 else "Other text") if full else ("nothing" if frame == 0 else "ZX123")
+        yield TextLine(text, (0, 0, 10, 10), .95)
+
+    monkeypatch.setattr(episode_title_finder, "sample_video", samples)
+    monkeypatch.setattr(search_episode_title, "load_engines", lambda *_: {"en": recognize})
+    guide = tmp_path / "guide.json"
+    guide.write_text('[{"id":"S01E01","title":"Title"}]', encoding="utf-8")
+    server = episode_mcp.make_server(video=Path("dummy.mkv"), guide=guide, evidence_dir=tmp_path / "evidence")
+
+    async def exercise():
+        response = await server.call_tool("find_text_pattern", {"pattern": r"ZX\d{3}", "region": [.2, .2, .6, .6],
+            "language": "en", "start": 0, "end": 5, "interval": 1, "supporting_text": ["Copyright", "All Rights Reserved"],
+            "minimum_support": 2, "minimum_confirmations": 2})
+        blocks = response[0] if isinstance(response, tuple) else response
+        return json.loads(blocks[0].text)
+
+    result = asyncio.run(exercise())
+    assert result["found"] and result["stopped_early"]
+    assert result["scanned_window"] == [0, 3]
+    assert result["sampled_frames"] == 4 and result["ocr_calls"] == 7
+    assert recognized == [(0, False), (1, False), (1, True), (2, False), (2, True), (3, False), (3, True)]
+    assert [hit["support_satisfied"] for hit in result["matches"]] == [False, True, True]
+    assert result["confirmed_matches"] == [{"text": "ZX123", "distinct_frames": 2}]
+    assert result["matches"][1]["supporting_observation"]["pts"] == 2
+    assert result["remaining_ocr_calls"] == 233
+    assert (tmp_path / result["matches"][1]["supporting_observation"]["evidence_file"]).exists()
+
+
+def test_find_text_pattern_tail_and_missing_support_in_demo():
+    server = episode_mcp.make_server(demo=True)
+
+    async def exercise():
+        response = await server.call_tool("find_text_pattern", {"pattern": "SECOND WIND", "language": "en",
+            "region": [0, .3, 1, .7], "tail_seconds": 35, "interval": 1, "supporting_text": ["missing"]})
+        blocks = response[0] if isinstance(response, tuple) else response
+        return json.loads(blocks[0].text)
+
+    result = asyncio.run(exercise())
+    assert result["requested_window"] == [85, 120]
+    assert not result["found"] and not result["stopped_early"]
+    assert len(result["matches"]) == 3
+    assert all(not hit["support_satisfied"] for hit in result["matches"])
+
+
+def test_temporal_default_and_actual_ocr_evidence(tmp_path, monkeypatch):
+    import cv2
+    import numpy as np
+    import episode_title_finder
+    import search_episode_title
+    from episode_title_finder import TextLine
+    from video_sampling import VideoSample
+
+    images = []
+    for background in (20, 40, 60):
+        image = np.full((96, 192, 3), background, dtype=np.uint8)
+        cv2.putText(image, "TITLE", (42, 86), cv2.FONT_HERSHEY_SIMPLEX, .7, (240,) * 3, 2)
+        images.append(image)
+
+    def samples(*args):
+        for i, image in enumerate(images):
+            yield VideoSample(i * .2, i, image)
+
+    recognized = []
+
+    def recognize(crop):
+        recognized.append(crop.copy())
+        h, w = crop.shape[:2]
+        yield TextLine("TITLE", (0, 0, w, h), .95)
+
+    monkeypatch.setattr(episode_title_finder, "sample_video", samples)
+    monkeypatch.setattr(search_episode_title, "load_hebrew_engines", lambda *_: (recognize, recognize))
+    guide = tmp_path / "guide.json"
+    guide.write_text('[{"id":"S01E01","title":"Title"}]', encoding="utf-8")
+    evidence_dir = tmp_path / "evidence"
+    server = episode_mcp.make_server(video=Path("dummy.mkv"), guide=guide, evidence_dir=evidence_dir)
+
+    async def exercise():
+        return await server.call_tool("scan_text", {"start": 0, "end": .4, "interval": .2,
+                                                     "region": [0, 2/3, 1, 1], "language": "he", "single_line": True})
+
+    response = asyncio.run(exercise())
+    blocks = response[0] if isinstance(response, tuple) else response
+    result = json.loads(blocks[0].text)
+    assert result["temporal"] is True
+    assert [obs["method"] for obs in result["observations"]] == ["frame", "temporal", "temporal"]
+    assert result["observations"][-1]["source_seconds"] == [0, .2, .4]
+    assert len(result["evidence"]) == len(recognized) == 3
+    for entry, expected in zip(result["evidence"], recognized, strict=True):
+        np.testing.assert_array_equal(cv2.imread(str(tmp_path / entry["file"])), expected)
+    assert result["evidence"][-1]["composite_file"]
+    assert (tmp_path / result["evidence"][-1]["composite_file"]).is_file()
+    from episode_investigation_story import describe_result
+    assert f"[OCR input]({result['evidence'][-1]['file']})" in describe_result("scan_text", result)

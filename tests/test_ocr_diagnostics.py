@@ -1,6 +1,7 @@
 import numpy as np
 
-from ocr_diagnostics import compare_ocr
+from ocr_diagnostics import bright_single_line, compare_ocr
+from episode_title_finder import TextLine
 
 
 def test_ocr_comparison_changes_only_disconnected_specks_and_detection():
@@ -26,3 +27,17 @@ def test_ocr_comparison_changes_only_disconnected_specks_and_detection():
     for (_, image), want in zip(seen, (original, original, expected, expected), strict=True):
         np.testing.assert_array_equal(image, want)
     assert original[2, 25, 0] == 0
+
+
+def test_bright_single_line_crops_and_restores_box():
+    image = np.zeros((50, 100, 3), dtype=np.uint8)
+    image[20:26, 25:75] = 255
+
+    def recognize(crop):
+        assert crop.shape == (16, 60, 3)
+        assert crop[5:11, 5:55].min() == 255
+        yield TextLine("title", (0, 0, 60, 16), .9)
+
+    read = bright_single_line(recognize)
+    assert list(read(image)) == [TextLine("title", (20, 15, 80, 31), .9)]
+    assert list(read(np.zeros_like(image))) == []

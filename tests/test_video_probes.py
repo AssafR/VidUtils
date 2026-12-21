@@ -55,6 +55,30 @@ def test_landmark_ignores_changes_outside_patch(monkeypatch, tmp_path):
     assert (hit.seconds, hit.distance) == (.2, 0)
 
 
+def test_locate_breaks_band_mask_ignores_variable_code(tmp_path):
+    from locate_breaks import comparison_band_mask, prepare_reference
+    from utils import prepare_mse_comparison_box
+
+    reference = np.zeros((192, 192, 3), dtype=np.uint8)
+    cv2.putText(reference, "COPYRIGHT", (30, 55), cv2.FONT_HERSHEY_SIMPLEX, .6, (240,) * 3, 2)
+    cv2.putText(reference, "LEGAL", (45, 140), cv2.FONT_HERSHEY_SIMPLEX, .6, (240,) * 3, 2)
+    cv2.putText(reference, "4ADH14", (50, 96), cv2.FONT_HERSHEY_SIMPLEX, .6, (240,) * 3, 2)
+    changed = reference.copy()
+    changed[64:128] = 0
+    cv2.putText(changed, "4ADH22", (50, 96), cv2.FONT_HERSHEY_SIMPLEX, .6, (240,) * 3, 2)
+    path = tmp_path / "reference.png"
+    assert cv2.imwrite(str(path), reference)
+    mask = comparison_band_mask((1/3, 2/3), 2)
+    unmasked = prepare_reference(path, 2)
+    masked = prepare_reference(path, 2, mask)
+    frame = prepare_mse_comparison_box(changed)
+    assert unmasked.minimum_mse(frame, False) > 0
+    assert masked.minimum_mse(frame[mask][None, :], True) == pytest.approx(0, abs=1e-5)
+    changed[48:63, 48:144] = 0
+    frame = prepare_mse_comparison_box(changed)
+    assert masked.minimum_mse(frame[mask][None, :], False) > 0
+
+
 def test_composite_keeps_glyph_and_discards_transient_bright_mark(monkeypatch):
     images = []
     for index in range(5):

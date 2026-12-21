@@ -1,0 +1,33 @@
+{
+  "video": "E:\\episodes\\Angel\\Angel (Cassette Barak 1329)_07.mkv",
+  "guide": "https://epguides.com/Angel/",
+  "season": 4,
+  "max_tool_calls": 7,
+  "landmark": {
+    "reference": "data/Angel_before_subtitle.png",
+    "max_offset_seconds": 60
+  },
+  "closing_landmark": {
+    "reference": "data/Angel_Producion_Code.png",
+    "tail_seconds": 30,
+    "ignore_y_band": [0.3333333333333333, 0.6666666666666666]
+  },
+  "instructions": "Identify the Angel season-four episode using two separate signals. Use seven tool calls: (1) get_episode_list for season 4. (2) find_closing_landmark with tail_seconds=30, interval=0.2, ignore_y_band=[0.333333,0.666667] to locate the credit slate while ignoring the variable code band. (3) scan_text in English at the returned matched timestamp with duration_seconds=1, interval=0.2, region [0.35,0.33,0.65,0.49], temporal=false to read the actual production code (digits, letters, two final digits). (4) production_code_candidates with the observed code and tolerance=2. Treat the initial digits as season and the final two digits only as an approximate airing episode number: the code may differ from actual airing order. (5) find_landmark for the earlier opening reference, within 0-600 seconds at interval=0.25. (6) scan_text starting at that matched opening timestamp, duration_seconds=6, interval=0.5, language=he, region [0.05,0.67,0.95,1.0], temporal=true, single_line=true. The actual episode title is a short Hebrew title surrounded by quotation marks, white on a moving or static picture. Dialogue is a distractor. (7) scan_text near the actual plausible Hebrew title timestamp with duration_seconds=2, interval=0.25, language=he, region [0.05,0.67,0.95,1.0], temporal=false, single_line=true. Match the translated Hebrew title to the actual guide; the production-code neighborhood is advisory and cannot identify the episode alone. Return the episode ID, English title, actual Hebrew title, title timestamp, observed production code, and whether the code neighborhood supports the title match. Ignore the recording filename number as evidence. Return unresolved if there is insufficient title evidence.",
+  "expected": {
+    "episode_id": "S04E14",
+    "title": "Release",
+    "ocr_text": "שיחרור",
+    "minimum_independent_frames": 2,
+    "require_title_in_answer": true,
+    "production_code": "4ADH14",
+    "production_tolerance": 2
+  },
+  "verification": {
+    "search_window": [0, 2521.055],
+    "region": [0.05, 0.67, 0.95, 1.0],
+    "language": "he",
+    "single_line": true,
+    "radius": 1.5,
+    "interval": 0.25
+  }
+}

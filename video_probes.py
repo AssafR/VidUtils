@@ -10,6 +10,7 @@ import numpy as np
 from episode_title_finder import Box, Region
 from locate_breaks import PreparedReference
 from video_sampling import sample_video
+from temporal_glyphs import composite_gray_frames, glyph_response
 
 
 Patch = tuple[float, float, float, float]
@@ -127,12 +128,6 @@ def scan_transitions(video: Path, window: tuple[float, float], *,
     return detect_transitions(trace)
 
 
-def glyph_response(gray):
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
-    contrast = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, kernel)
-    return np.where(gray >= 135, contrast, 0).astype(np.uint8)
-
-
 def composite_glyphs(video: Path, window: tuple[float, float], *, patch: Patch = FULL_FRAME,
                      interval: float = .2, min_fraction: float = .7, max_frames: int = 120):
     """Render persistent bright strokes as dark text on white for OCR.
@@ -151,16 +146,7 @@ def composite_glyphs(video: Path, window: tuple[float, float], *, patch: Patch =
         with_samples.close()
     if len(frames) < 2:
         raise ValueError("At least two sampled frames are required to build a composite")
-    strokes = np.stack([glyph_response(gray) >= 35 for gray in frames])
-    seeds = (np.mean(strokes, axis=0) >= min_fraction).astype(np.uint8)
-    # Bright interiors of thick letters may have little top-hat response.
-    # Restore nearby pixels only when their brightness also persists.
-    luma = np.stack(frames)
-    bright = np.mean(luma >= 165, axis=0) >= min_fraction
-    persistent = (seeds > 0) | ((cv2.dilate(seeds, np.ones((5, 5), np.uint8)) > 0) & bright)
-    tone = np.clip(255 - (np.median(luma, axis=0) - 135) * 2.5, 0, 255)
-    output = np.where(persistent, tone, 255).astype(np.uint8)
-    return cv2.cvtColor(output, cv2.COLOR_GRAY2BGR)
+    return composite_gray_frames(frames, min_fraction=min_fraction)
 
 
 def track_glyphs(video: Path, window: tuple[float, float], *,

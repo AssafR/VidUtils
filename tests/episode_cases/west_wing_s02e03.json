@@ -1,0 +1,21 @@
+{
+  "video": "S:\\TV Shows\\The West Wing\\Final\\The West Wing s02e03___20131218_07350820_CUSTOMER.mkv",
+  "guide": "https://epguides.com/WestWing/",
+  "season": 2,
+  "instructions": "Identify the West Wing season 2 episode from its Hebrew title. It is white text on black in the bottom third, inside 10%-90% of both axes. Search 120-480 seconds, using Hebrew OCR with region [0.1,0.67,0.9,0.9], dark_background_only=true and single_line=true. Use the default 0.5-second interval. Cover consecutive non-overlapping windows (120-239.5, 240-359.5, 360-479.5, 480 if needed) until title evidence is found. Advance to the next window if no candidate is found. When a plausible title is found, rescan a narrow window around it at 0.25-second intervals to corroborate. Translate the Hebrew text and match it to the English episode guide. Ignore the episode number in the filename as evidence. Report unresolved if the evidence is insufficient.",
+  "expected": {
+    "episode_id": "S02E03",
+    "title": "The Midterms",
+    "ocr_text": "בחירות אמצע התקופה",
+    "minimum_independent_frames": 2
+  },
+  "verification": {
+    "search_window": [120, 480],
+    "region": [0.1, 0.67, 0.9, 0.9],
+    "language": "he",
+    "dark_background_only": true,
+    "single_line": true,
+    "radius": 1.5,
+    "interval": 0.25
+  }
+}

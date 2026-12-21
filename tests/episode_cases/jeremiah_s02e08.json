@@ -1,0 +1,30 @@
+{
+  "video": "E:\\Episodes\\Jeremiah\\Jeremiah s02e08 - Crossing Jordan (Cassette Barak 1363)_CUSTOMER_50p.mkv",
+  "guide": "https://epguides.com/Jeremiah/",
+  "season": 2,
+  "max_tool_calls": 4,
+  "landmark": {
+    "reference": "data/jeremiah_title_before_01.png",
+    "max_offset_seconds": 60
+  },
+  "instructions": "Identify the Jeremiah season 2 episode from its title card. You have four tool calls: (1) get_episode_list to retrieve the actual season 2 list; (2) find_landmark to locate the supplied reference image in a 0-360 second initial search using default interval and MSE threshold; (3) scan_text in English starting at the landmark's actual seconds with duration_seconds=30 (omit end), interval=0.5, region [0.05,0.25,0.95,0.70], temporal=true. Compare the observed English text to the episode guide. (4) Select an actual English title candidate timestamp returned by call 3 and scan_text in Hebrew starting at that candidate timestamp, duration_seconds=2, interval=0.25, region [0.05,0.67,0.95,1.0], single_line=false, temporal=false. The English and quoted Hebrew titles appear on the same frame within one minute after the landmark. Translate the Hebrew OCR text and check that it matches the English candidate. Ordinary dialogue subtitles are distractors. When the four calls are done, report the matched episode ID, English title, actual OCR text and evidence timestamps, or unresolved if there is no reliable bilingual match. Ignore the episode number and title in the filename as evidence.",
+  "expected": {
+    "episode_id": "S02E08",
+    "title": "Crossing Jordan",
+    "ocr_text_by_language": {
+      "en": "Crossing Jordan",
+      "he": "לחצות את הירדן"
+    },
+    "minimum_independent_frames": 2
+  },
+  "verification": {
+    "search_window": [0, 2552],
+    "regions": [
+      {"language": "en", "region": [0.05, 0.25, 0.95, 0.70]},
+      {"language": "he", "region": [0.05, 0.67, 0.95, 1.0], "single_line": true}
+    ],
+    "radius": 1.5,
+    "interval": 0.25,
+    "minimum_raw_similarity": {"en": 0.8}
+  }
+}

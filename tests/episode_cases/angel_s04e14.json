@@ -1,0 +1,26 @@
+{
+  "video": "E:\\episodes\\Angel\\Angel (Cassette Barak 1329)_07.mkv",
+  "guide": "https://epguides.com/Angel/",
+  "season": 4,
+  "max_tool_calls": 4,
+  "landmark": {
+    "reference": "data/Angel_before_subtitle.png",
+    "max_offset_seconds": 60
+  },
+  "instructions": "Identify the Angel season 4 episode from a Hebrew title immediately following a reference frame. Use four tool calls: (1) get_episode_list for the season-four titles; (2) find_landmark for the supplied reference in 0-600 seconds, interval=0.25, mse_threshold=600; (3) scan_text starting at the returned landmark seconds, duration_seconds=6, interval=0.5, language=he, region [0.05,0.67,0.95,1.0], temporal=true, single_line=true. The title is white glyphs surrounded by quotation marks, on a moving or static picture; the OCR may omit its quotes. Examine short standalone OCR strings and translate their meaning against the actual English guide titles before choosing a candidate. A repeated dialogue sentence is not a title, even if it persists. (4) scan_text starting at a plausible title candidate's actual timestamp minus a small amount, duration_seconds=2, interval=0.25, language=he, region [0.05,0.67,0.95,1.0], temporal=false, single_line=true. The final answer must cite the actual title text from OCR and its timestamps, together with the English episode title and ID from the guide. Do not infer the episode from the recording file number or from dialogue alone. Return unresolved if no Hebrew OCR title is compatible with the guide.",
+  "expected": {
+    "episode_id": "S04E14",
+    "title": "Release",
+    "ocr_text": "שיחרור",
+    "minimum_independent_frames": 2,
+    "require_title_in_answer": true
+  },
+  "verification": {
+    "search_window": [0, 2521.055],
+    "region": [0.05, 0.67, 0.95, 1.0],
+    "language": "he",
+    "single_line": true,
+    "radius": 1.5,
+    "interval": 0.25
+  }
+}

@@ -1,0 +1,260 @@
+"""Turn an Episode Finder JSON Lines investigation log into a readable story."""
+
+import argparse
+from datetime import datetime
+import json
+from pathlib import Path
+import sys
+from urllib.parse import quote
+
+from episode_search_story import observation_line, timestamp
+
+
+def read_events(stream):
+    for number, line in enumerate(stream, 1):
+        if not line.strip():
+            continue
+        try:
+            yield json.loads(line)
+        except ValueError as exc:
+            raise ValueError(f"Invalid JSON on log line {number}: {exc}") from exc
+
+
+def tool_result(payload):
+    """Unwrap MCP's JSON-as-text or structured data for display."""
+    if payload.get("isError"):
+        return {"error": "\n".join(block.get("text", "") for block in payload.get("content", []))
+                         or payload.get("message", "Tool call failed")}
+    if payload.get("structuredContent") is not None:
+        return payload["structuredContent"]
+    blocks = payload.get("content", [])
+    if len(blocks) == 1 and blocks[0].get("type") == "text":
+        try:
+            return json.loads(blocks[0]["text"])
+        except ValueError:
+            return blocks[0]["text"]
+    return payload
+
+
+def describe_call(name, arguments, actor="The model"):
+    if name == "find_text_pattern":
+        window = (f"the final {arguments['tail_seconds']} seconds" if arguments.get("tail_seconds") is not None
+                  else f"{arguments.get('start')}–{arguments.get('end')} seconds")
+        return f"{actor} asked MCP to find text matching `{arguments.get('pattern')}` in {window}."
+    if name == "scan_around" and all(key in arguments for key in ("center", "before_seconds", "after_seconds")):
+        return (f"{actor} asked MCP to scan {arguments['before_seconds']} seconds before and "
+                f"{arguments['after_seconds']} seconds after {timestamp(arguments['center'])}.")
+    if name == "scan_text" and all(key in arguments for key in ("start", "region", "language")):
+        try:
+            end = arguments.get("end")
+            if end is None:
+                end = arguments["start"] + arguments["duration_seconds"]
+            return (f"{actor} asked MCP to scan {timestamp(arguments['start'])} to "
+                    f"{timestamp(end)}, with a {arguments.get('interval', .5):g}-second interval, "
+                    f"using {arguments['language']} OCR in normalized region {arguments['region']}.")
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return f"{actor} asked MCP to scan for text with the arguments below."
+    if name == "get_episode_list":
+        description = f"{actor} asked MCP for the episode list."
+        if arguments:
+            description += " The tool takes no arguments, but extra data was supplied."
+        return description
+    return f"{actor} asked MCP to call `{name}`."
+
+
+def describe_result(name, result):
+    if isinstance(result, dict) and "error" in result:
+        return f"MCP reported an error: {result['error']}"
+    if name in ("find_landmark", "find_closing_landmark") and isinstance(result, dict) and "matches" in result:
+        start, end = result["requested_window"]
+        lines = [f"MCP searched {timestamp(start)} to {timestamp(end)} for `{result['reference']}` "
+                 f"using the locate_breaks reference comparison (MSE threshold {result['mse_threshold']:g})."]
+        if result.get("ignore_y_band") is not None:
+            lines.append(f"Ignored normalized horizontal band {result['ignore_y_band']} during comparison.")
+        if not result["matches"]:
+            lines.append("No landmark matches were found in this range.")
+        else:
+            hits = []
+            for match in result["matches"]:
+                line = f"- {timestamp(match['seconds'])} — distance {match['distance']:.1f} (lower is better)"
+                if match.get("evidence_file"):
+                    line += f" [Matched frame]({quote(match['evidence_file'])})"
+                hits.append(line)
+            lines.append("Landmark matches:\n\n" + "\n".join(hits))
+        if result.get("hit_limit_reached"):
+            lines.append("The search reached its match limit.")
+        return "\n\n".join(lines)
+    if name in ("scan_text", "scan_around", "find_text_pattern") and isinstance(result, dict) and "observations" in result:
+        observations = result["observations"]
+        lines = [f"MCP sampled {result['sampled_frames']} frames, made {result['ocr_calls']} OCR calls, "
+                 f"and had {result['remaining_frames']} frames left in the investigation budget."]
+        if "remaining_ocr_calls" in result:
+            lines.append(f"The separate OCR budget had {result['remaining_ocr_calls']} calls remaining.")
+        if result.get("dark_background_only"):
+            lines.append("OCR was limited to frames with a predominantly black background.")
+        if result.get("single_line"):
+            lines.append("Used recognition-only OCR on a tightly cropped bright text line.")
+        if result.get("temporal") and not result.get("simulated"):
+            lines.append("Temporal filtering was enabled for nearby samples, with raw-frame OCR as a fallback.")
+        if result.get("scanned_window") != result.get("requested_window"):
+            start, end = result["scanned_window"]
+            lines.append(f"The actual scan was bounded to {timestamp(start)}–{timestamp(end)}.")
+        if name == "find_text_pattern":
+            lines.append(f"Pattern `{result['pattern']}`. Confirmed: {'yes' if result['found'] else 'no'}. "
+                         f"Stopped early: {'yes' if result['stopped_early'] else 'no'}.")
+            for hit in result["matches"]:
+                supporting = ", ".join(hit["supporting_phrases"]) or "none"
+                line = (f"- {timestamp(hit['seconds'])} — `{hit['match']}` (raw OCR: {hit['raw_text']}, "
+                        f"confidence {hit['confidence']:.0%}); supporting phrases: {supporting}.")
+                if hit.get("evidence_file"):
+                    line += f" [Pattern OCR input]({quote(hit['evidence_file'])})"
+                context = hit.get("supporting_observation") or {}
+                if context.get("evidence_file"):
+                    line += f" [Supporting OCR input]({quote(context['evidence_file'])})"
+                lines.append(line)
+        if observations:
+            def describe_observation(obs):
+                description = observation_line(obs)
+                if obs.get("method") == "temporal":
+                    times = ", ".join(timestamp(seconds) for seconds in obs.get("source_seconds", []))
+                    description += f" (temporal composite from {times})"
+                if obs.get("evidence_file"):
+                    description += f" [OCR input]({quote(obs['evidence_file'])})"
+                return description
+
+            lines.append(f"MCP returned {len(observations)} text observations.\n\n" +
+                         "\n".join(describe_observation(obs) for obs in observations))
+        else:
+            lines.append("No readable text was found in this window.")
+        if result.get("simulated"):
+            lines.append("(Simulated OCR.)")
+        if result.get("evidence"):
+            links = []
+            for item in result["evidence"]:
+                link = f"- {timestamp(item['seconds'])} ({item['method']}) [OCR input]({quote(item['file'])})"
+                if item.get("composite_file"):
+                    link += f" · [Full composite]({quote(item['composite_file'])})"
+                links.append(link)
+            lines.append("Saved OCR inputs (including unsuccessful attempts):\n\n" + "\n".join(links))
+        if result.get("evidence_errors"):
+            lines.append("Evidence-saving errors: " + ", ".join(result["evidence_errors"]))
+        return "\n\n".join(lines)
+    if name == "get_episode_list" and isinstance(result, dict) and "episodes" in result:
+        lines = [f"MCP returned {len(result['episodes'])} episodes from {result['source']}.", ""]
+        if "cache_hit" in result:
+            lines.extend(["The guide was read from the local cache." if result["cache_hit"] else
+                          "The guide was downloaded and cached locally.", ""])
+        for episode in result["episodes"]:
+            lines.append(f"- {episode['id']} — {episode['title']}")
+            for alias in episode.get("aliases", []):
+                lines.append(f"  - Alias: {json.dumps(alias, ensure_ascii=False)}")
+        return "\n".join(lines)
+    if name == "production_code_candidates" and isinstance(result, dict) and "candidates" in result:
+        lines = [f"Code `{result['code']}` suggests season {result['nominal_season']}, approximately episode "
+                 f"{result['nominal_episode']} (±{result['tolerance']}). This is advisory evidence.", ""]
+        if result.get("normalized_code", result["code"]) != result["code"]:
+            lines.extend([f"Interpreted OCR code as `{result['normalized_code']}` under the expected format.", ""])
+        lines.extend(f"- {episode['id']} — {episode['title']}" for episode in result["candidates"])
+        return "\n".join(lines)
+    return "MCP returned:\n\n```json\n" + json.dumps(result, ensure_ascii=False, indent=2) + "\n```"
+
+
+def render_story(events):
+    """Summarize the chronological exchanges without repeating conversation history."""
+    paragraphs = ["# Episode Finder investigation"]
+    pending = None
+    step = 0
+    model_turn = 0
+    seen_final = False
+    first_time = last_time = None
+    total_frames = total_ocr = 0
+    for entry in events:
+        event, payload = entry["event"], entry["payload"]
+        last_time = datetime.fromisoformat(entry["time"])
+        first_time = first_time or last_time
+        if event == "mcp.start":
+            if "--demo" in payload.get("args", []):
+                paragraphs.append("This investigation used simulated OCR and a simulated episode guide.")
+        elif event == "ollama.request":
+            model_turn += 1
+            if model_turn == 1:
+                paragraphs.append(f"Model: `{payload['model']}`")
+                instructions = [message["content"] for message in payload["messages"] if message["role"] == "user"]
+                paragraphs.append("## User instructions\n\n" + "\n\n".join(instructions))
+                tools = [tool["function"]["name"] for tool in payload.get("tools", [])]
+                paragraphs.append("Available MCP tools: " + ", ".join(f"`{name}`" for name in tools))
+            # The earlier messages are resent on every request. Show only new host instructions.
+            elif payload["messages"][-1]["role"] == "user":
+                paragraphs.append("Host instruction: " + payload["messages"][-1]["content"])
+        elif event == "ollama.response":
+            message = payload["message"]
+            if message.get("thinking"):
+                paragraphs.append("Model's recorded reasoning:\n\n" + message["thinking"])
+            if message.get("content") and message.get("tool_calls"):
+                paragraphs.append("Model: " + message["content"])
+        elif event == "mcp.request" and payload["method"] == "tools/call":
+            step += 1
+            pending = payload["name"]
+            arguments = payload.get("arguments", {})
+            elapsed = (last_time - first_time).total_seconds()
+            paragraphs.append(f"## Step {step} — `{pending}` (+{elapsed:.1f}s)\n\n" +
+                              describe_call(pending, arguments, "The model" if model_turn else "The host") + "\n\n" +
+                              "Tool arguments: `" + json.dumps(arguments, ensure_ascii=False) + "`")
+        elif event == "mcp.response" and pending:
+            result = tool_result(payload)
+            paragraphs.append(describe_result(pending, result))
+            if pending in ("scan_text", "scan_around", "find_text_pattern") and isinstance(result, dict):
+                total_frames += result.get("sampled_frames", 0)
+                total_ocr += result.get("ocr_calls", 0)
+            pending = None
+        elif event == "final":
+            seen_final = True
+            paragraphs.append("## Model's conclusion\n\n" + payload["answer"])
+        elif event == "verification":
+            seen_final = True
+            paragraphs.append("## Independent verification\n\n" + payload["message"])
+        elif event == "error":
+            paragraphs.append(f"## Investigation error\n\n{payload['type']}: {payload['message']}")
+    if not seen_final:
+        paragraphs.append("## Investigation incomplete\n\nThe log contains no final answer.")
+    if first_time is not None:
+        elapsed = (last_time - first_time).total_seconds()
+        paragraphs.append(f"## Summary\n\n{step} MCP tool calls, {model_turn} model requests, "
+                          f"{total_frames} sampled frames, {total_ocr} OCR calls, {elapsed:.1f} seconds elapsed.")
+    return "\n\n".join(paragraphs)
+
+
+def write_story(log, output):
+    """Render an existing log to a new Markdown file."""
+    with log.open(encoding="utf-8-sig") as stream:
+        story = render_story(read_events(stream))
+    with output.open("x", encoding="utf-8") as stream:
+        print(story, file=stream)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("log", nargs="?", type=Path, help="JSONL investigation log (defaults to stdin)")
+    parser.add_argument("--output", type=Path, help="Write a new Markdown report instead of printing it")
+    args = parser.parse_args(argv)
+    try:
+        if args.log and args.output:
+            write_story(args.log, args.output)
+            return
+        if args.log:
+            with args.log.open(encoding="utf-8-sig") as stream:
+                story = render_story(read_events(stream))
+        else:
+            story = render_story(read_events(sys.stdin))
+        if args.output:
+            with args.output.open("x", encoding="utf-8") as stream:
+                print(story, file=stream)
+        else:
+            print(story)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        parser.error(f"Could not render investigation log: {exc}")
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    main()

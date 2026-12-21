@@ -7,17 +7,85 @@ import av
 import cv2
 import numpy as np
 import pytest
+import episode_title_finder
 
 from episode_search_story import render_story
 from investigate_mse import collect_samples
 from episode_title_finder import (
-    Alias, Episode, Observation, Region, TextLine, find_episode_title, rank_episodes, save_evidence,
+    Alias, Episode, Observation, Region, TextLine, find_episode_title, rank_episodes, save_evidence, scan_text,
 )
+from video_sampling import VideoSample
 
 
 CATALOG = {"S01E01": "FIRST LIGHT", "S01E02": "SECOND WIND"}
 FPS = 4
 OCR_BUDGET = 12
+
+
+def test_dark_background_filter_skips_dialogue_and_blank_frames(monkeypatch):
+    title = np.zeros((100, 100, 3), dtype=np.uint8)
+    title[75:79, 30:70] = 255
+    blank = np.zeros_like(title)
+    dialogue = np.full_like(title, 120)
+    dialogue[75:79, 30:70] = 255
+
+    def samples(*args):
+        for seconds, frame in enumerate((dialogue, blank, title)):
+            yield VideoSample(seconds, seconds, frame)
+
+    monkeypatch.setattr(episode_title_finder, "sample_video", samples)
+    engine = lambda crop: [TextLine("title", (30, 5, 70, 9), .9)]
+    observations, frames, calls = scan_text(
+        None, (0, 2), [Region("he", (0, .7, 1, 1))], {"he": engine},
+        dark_background_only=True,
+    )
+    assert frames == 3 and calls == 1
+    assert [obs.seconds for obs in observations] == [2]
+
+
+def test_temporal_fallback_and_coarse_samples(monkeypatch):
+    image = np.zeros((96, 192, 3), dtype=np.uint8)
+    cv2.putText(image, "TITLE", (42, 86), cv2.FONT_HERSHEY_SIMPLEX, .7, (240,) * 3, 2)
+
+    def samples(video, start, end, interval):
+        for i in range(3):
+            yield VideoSample(i * interval, i, image.copy())
+
+    def recognize(crop):
+        # The stub only understands the raw bright-on-black text.
+        if crop.mean() < 50:
+            yield TextLine("TITLE", (1, 1, 100, 20), .9)
+
+    monkeypatch.setattr(episode_title_finder, "sample_video", samples)
+    region = Region("en", (0, 2/3, 1, 1))
+    observations, frames, calls = scan_text(None, (0, 2), [region], {"en": recognize},
+                                            interval=.2, temporal=True)
+    assert frames == 3 and calls == 5
+    assert all(obs.method == "frame" for obs in observations)
+    observations, frames, calls = scan_text(None, (0, 4), [region], {"en": recognize},
+                                            interval=2, temporal=True)
+    assert frames == calls == 3
+    assert all(obs.method == "frame" for obs in observations)
+
+
+def test_ocr_budget_counts_only_actual_recognition_calls(monkeypatch):
+    blank = np.zeros((96, 192, 3), dtype=np.uint8)
+    title = blank.copy()
+    cv2.putText(title, "TITLE", (42, 86), cv2.FONT_HERSHEY_SIMPLEX, .7, (240,) * 3, 2)
+
+    def samples(*args):
+        for i, image in enumerate((blank, title, title)):
+            yield VideoSample(i * .5, i, image)
+
+    monkeypatch.setattr(episode_title_finder, "sample_video", samples)
+    seen = []
+    observations, frames, calls = scan_text(
+        None, (0, 1), [Region("en", (0, 2/3, 1, 1))],
+        {"en": lambda _: [TextLine("TITLE", (1, 1, 100, 20), .9)]},
+        max_ocr_calls=1, on_sample=lambda sample: seen.append(sample.seconds),
+    )
+    assert frames == 2 and calls == 1 and seen == [0, .5]
+    assert len(observations) == 1 and observations[0].seconds == .5
 
 
 def render_title(image, title):

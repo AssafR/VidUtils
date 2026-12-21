@@ -16,6 +16,30 @@ class OcrTrial:
     lines: tuple[TextLine, ...]
 
 
+def bright_single_line_crop(image):
+    """Return the tightly cropped bright line and its bounds in the input image."""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    x, y, w, h = cv2.boundingRect((gray > 140).astype(np.uint8))
+    if not w or not h:
+        return None
+    left, top = max(0, x - 5), max(0, y - 5)
+    right, bottom = min(image.shape[1], x + w + 5), min(image.shape[0], y + h + 5)
+    return np.ascontiguousarray(image[top:bottom, left:right]), (left, top, right, bottom)
+
+
+def bright_single_line(recognize: Engine) -> Engine:
+    """Tightly crop bright letters on black and recognize one line without text detection."""
+    def read(image):
+        prepared = bright_single_line_crop(image)
+        if prepared is None:
+            return
+        crop, (left, top, _, _) = prepared
+        for line in recognize(crop):
+            x0, y0, x1, y1 = line.box
+            yield TextLine(line.text, (left + x0, top + y0, left + x1, top + y1), line.confidence)
+    return read
+
+
 def remove_specks(image: np.ndarray, *, max_area: int = 4, foreground_threshold: int = 245):
     """Whiten only small, disconnected non-white components."""
     if max_area < 0 or not 1 <= foreground_threshold <= 255:

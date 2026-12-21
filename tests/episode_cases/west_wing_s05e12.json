@@ -1,0 +1,24 @@
+{
+  "video": "S:\\tv Shows\\The West Wing\\Final\\The West Wing s05e12_final.mkv",
+  "guide": "https://epguides.com/WestWing/",
+  "season": 5,
+  "instructions": "Identify the West Wing season 5 episode from the bilingual title card. Search from 0 to 300 seconds with the default 0.5-second interval. Both names appear as white text on an entirely black screen: English in the middle third (region [0.1,0.25,0.9,0.65]), Hebrew in the bottom third (region [0.1,0.67,0.9,1.0]) and the Hebrew title is enclosed in quotation marks. Normal Hebrew dialogue subtitles and English headlines appear elsewhere and are distractors. First get the episode guide. Scan English with dark_background_only=true and start with 0-59.5 seconds. Compare each result with the guide before deciding where to scan next. If no exact title is found, advance to the next 60-second window. If an English OCR text matches a title in the guide, immediately scan Hebrew at the actual candidate timestamps in a narrow window at 0.25-second intervals, with single_line=true and temporal=false. Do not continue the broad English search before checking the Hebrew region. Confirm both languages on the same title card using temporal=false for independent raw frames. Check that English and Hebrew titles are compatible. Ignore the episode number in the filename as evidence. Report unresolved if reliable bilingual evidence is absent.",
+  "expected": {
+    "episode_id": "S05E12",
+    "title": "Slow News Day",
+    "ocr_text_by_language": {
+      "en": "Slow News Day",
+      "he": "יום חלש בחדשות"
+    },
+    "minimum_independent_frames": 2
+  },
+  "verification": {
+    "search_window": [0, 300],
+    "regions": [
+      {"language": "en", "region": [0.1, 0.25, 0.9, 0.65], "dark_background_only": true},
+      {"language": "he", "region": [0.1, 0.67, 0.9, 1.0], "dark_background_only": true, "single_line": true}
+    ],
+    "radius": 1.5,
+    "interval": 0.25
+  }
+}

@@ -687,7 +687,9 @@ def find_last_dissimilar_frame_time(
 
 
 
-def read_save_frame_from_file(filename=sys.argv[1]):
+def read_save_frame_from_file(filename=None):
+    if filename is None:
+        filename = sys.argv[1]
 
     frame_iterator = get_frame_iterator_from_file(filename)
     image_iterator = get_frames_from_iterator(frame_iterator)

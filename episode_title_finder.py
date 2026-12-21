@@ -1,6 +1,6 @@
 """Search a bounded video window for title evidence and rank a season catalog."""
 
-from collections import defaultdict
+from collections import defaultdict, deque
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from itertools import islice
@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 
 from video_sampling import sample_video
+from temporal_glyphs import composite_gray_frames
 
 
 Box = tuple[int, int, int, int]
@@ -47,6 +48,9 @@ class Observation:
     pts: int
     language: str
     lines: tuple[TextLine, ...]
+    source_seconds: tuple[float, ...] = ()
+    method: str = "frame"
+    evidence_file: str | None = None
 
 
 @dataclass(frozen=True)
@@ -111,40 +115,103 @@ def normalize_title(text: str) -> str:
 
 
 def scan_text(video: Path, window: tuple[float, float], regions: Iterable[Region],
-              engines: dict[str, Engine], *, interval: float = .5, max_frames: int = 240):
+              engines: dict[str, Engine], *, interval: float = .5, max_frames: int = 240,
+              dark_background_only: bool = False, temporal: bool = False,
+              prepare=None, evidence_sink=None, max_ocr_calls: int | None = None, on_sample=None,
+              on_observation=None):
     """Return OCR observations with source-pixel boxes, plus frame and call counts."""
     regions = tuple(regions)
     if max_frames < 1 or not regions:
         raise ValueError("Provide at least one region and a positive frame budget")
+    if max_ocr_calls is not None and max_ocr_calls < 1:
+        raise ValueError("OCR call budget must be positive")
     missing = {region.language for region in regions} - engines.keys()
     if missing:
         raise ValueError(f"Missing OCR engines for {sorted(missing)}")
     observations = []
     frames = calls = 0
+    history = deque(maxlen=3)
+
+    def read_crop(sample, region, bounds, image, method, source_seconds):
+        nonlocal calls
+        if max_ocr_calls is not None and calls >= max_ocr_calls:
+            return None
+        x0, y0, x1, y1 = bounds
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        low, high, _, _ = cv2.minMaxLoc(gray)
+        if high - low < 20:
+            return None
+        crop = image
+        offset_x = offset_y = 0
+        if prepare is not None:
+            prepared = prepare(image)
+            if prepared is None:
+                return None
+            crop, (offset_x, offset_y, _, _) = prepared
+        crop = np.ascontiguousarray(crop)
+        calls += 1
+        evidence_file = None
+        if evidence_sink is not None:
+            evidence_file = evidence_sink(sample, region, method, source_seconds, image, crop)
+        lines = []
+        for line in engines[region.language](crop):
+            left, top, right, bottom = line.box
+            left, top = max(0, left), max(0, top)
+            right, bottom = min(crop.shape[1], right), min(crop.shape[0], bottom)
+            if left < right and top < bottom and line.text.strip():
+                lines.append(TextLine(line.text, (x0 + offset_x + left, y0 + offset_y + top,
+                                                 x0 + offset_x + right, y0 + offset_y + bottom), line.confidence))
+        if lines:
+            return Observation(sample.seconds, sample.pts, region.language,
+                               tuple(sorted(lines, key=lambda line: line.box[1])),
+                               source_seconds, method, evidence_file)
+        return None
+
     samples = sample_video(video, *window, interval)
     try:
         for sample in islice(samples, max_frames):
+            if max_ocr_calls is not None and calls >= max_ocr_calls:
+                break
             frames += 1
+            if on_sample is not None:
+                on_sample(sample)
+            if dark_background_only:
+                full_gray = cv2.cvtColor(sample.image, cv2.COLOR_BGR2GRAY)
+                if np.mean(full_gray <= 45) < .9:
+                    history.clear()
+                    continue
+            if temporal:
+                # Coarse sampling must not mix distinct shots or erase short titles.
+                while history and (sample.seconds - history[0].seconds > .75
+                                   or sample.image.shape != history[0].image.shape):
+                    history.popleft()
+                history.append(sample)
             for region in regions:
                 x0, y0, x1, y1 = region.pixels(sample.image)
+                bounds = (x0, y0, x1, y1)
                 crop = sample.image[y0:y1, x0:x1]
-                gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-                # Ignore flat or near-flat crops, such as black between shots.
-                low, high, _, _ = cv2.minMaxLoc(gray)
-                if high - low < 20:
-                    continue
-                calls += 1
-                lines = []
-                for line in engines[region.language](np.ascontiguousarray(crop)):
-                    left, top, right, bottom = line.box
-                    left, top = max(0, left), max(0, top)
-                    right, bottom = min(x1 - x0, right), min(y1 - y0, bottom)
-                    if left < right and top < bottom and line.text.strip():
-                        lines.append(TextLine(line.text, (x0 + left, y0 + top,
-                                                         x0 + right, y0 + bottom), line.confidence))
-                if lines:
-                    observations.append(Observation(sample.seconds, sample.pts, region.language,
-                                                    tuple(sorted(lines, key=lambda line: line.box[1]))))
+                observation = None
+                if temporal and len(history) >= 2:
+                    grayscale = [cv2.cvtColor(item.image[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY) for item in history]
+                    composite = composite_gray_frames(grayscale)
+                    # The single-line cropper expects bright glyphs on black.
+                    if prepare is not None:
+                        composite = 255 - composite
+                    observation = read_crop(sample, region, bounds, composite, "temporal",
+                                            tuple(item.seconds for item in history))
+                if observation is None:
+                    observation = read_crop(sample, region, bounds, crop, "frame", (sample.seconds,))
+                if observation is not None:
+                    observations.append(observation)
+                    if on_observation is not None:
+                        def read_same_frame(extra_region):
+                            bounds = extra_region.pixels(sample.image)
+                            x0, y0, x1, y1 = bounds
+                            return read_crop(sample, extra_region, bounds, sample.image[y0:y1, x0:x1],
+                                             "frame", (sample.seconds,))
+
+                        if on_observation(observation, read_same_frame):
+                            return tuple(observations), frames, calls
     finally:
         samples.close()
     return tuple(observations), frames, calls

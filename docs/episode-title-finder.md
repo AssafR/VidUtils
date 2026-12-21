@@ -100,6 +100,235 @@ confidence change as an improvement.
 
 ## First prototype and class comparison
 
+### Version 1: local LLM and two MCP tools
+
+`episode_agent.py` launches `episode_mcp.py` as a local MCP subprocess. The
+agent discovers `get_episode_list` and `scan_text`, sends their schemas to
+Ollama, and forwards each tool result back to the model. The model decides
+which time range, region and language to try next, then reports its conclusion.
+The video and JSON episode guide are supplied when starting the investigation.
+
+Try the complete conversation with simulated OCR first (no video or OCR models
+needed). The simulated title appears between 90 and 93 seconds.
+
+```powershell
+uv run --extra agent episode_agent.py --demo --model qwen3:8b
+```
+
+For local models that support reasoning, add `--think` to the agent command to
+enable reasoning with a larger response budget. Its recorded reasoning is included
+in the investigation story. The complete MCP response, including saved image paths,
+is retained in the communication log.
+
+When a title is expected within a window around an observed landmark, the model
+can call `scan_around(center, before_seconds, after_seconds, region, language, ...)`.
+MCP calculates the absolute time bounds, then uses the same OCR implementation
+and investigation budgets as `scan_text`. For example, a ±20-second search uses
+the landmark timestamp as `center` and passes `20` for both offsets.
+
+When the operator supplies a production-code format ending in two digits, the
+model can call `production_code_candidates` with `allow_ocr_substitutions=true`.
+The tool interprets `I` and `O` as `1` and `0` in those two positions, preserving
+the original OCR text alongside the interpreted code and approximate candidates.
+
+### Text-pattern search
+
+`find_text_pattern` searches for any caller-supplied regular expression in a
+normalized video region. Supply either absolute `start` and `end` seconds or
+`tail_seconds` relative to the end of the video. For example, the operator can
+describe the Angel production-code format and copyright text to the LLM, which
+can make this MCP tool call:
+
+```json
+{
+  "pattern": "\\b[45]ADH[0-9IO]{2}\\b",
+  "tail_seconds": 30,
+  "region": [0.35, 0.33, 0.70, 0.52],
+  "language": "en",
+  "interval": 0.25,
+  "supporting_text": ["Copyright", "All Rights Reserved", "Film Corporation"],
+  "minimum_support": 2,
+  "minimum_confirmations": 1
+}
+```
+
+The supporting phrases are optional literal strings, compared case-insensitively.
+Only after the primary regex matches does MCP OCR the supporting region (the
+whole frame by default) on that same source frame. Confirmation can require a
+specified number of distinct frames with the same matching text. The scanner
+stops when the requested confirmation is reached, or at its window or shared
+OCR/frame budget. Actual recognizer text, timestamps, supporting observations,
+confidence, evidence files and unconfirmed hits are retained in the trace.
+The tool requires neither a reference image nor an episode-specific text format.
+
+For production-code investigations with both landmarks and title OCR already
+recorded, `episode_candidate_review.py` provides a separate decision review using
+the same model. It groups adjacent similar OCR reads, requests an independent
+comparison of each nearby guide title with the observed text, and then asks the
+model to choose actual evidence IDs. The reviewer resolves these IDs to the
+original OCR text and guide entry instead of relying on model-generated copies.
+It does not decode the video again or read previous model conclusions. The user
+supplies the case-specific title hints and the focus window.
+
+```powershell
+uv run --extra agent --extra ocr episode_candidate_review.py --trace investigations/example/trace.jsonl --output investigations/example/review --language he --focus-seconds 8 --instructions "The Hebrew title is near the opening copyright landmark, between actor credits and spoken dialogue. Compare its actual meaning with the approximate production-code neighborhood."
+```
+
+The review accepts the production-code convention of season digits, letters and
+two final episode digits, with optional OCR I/1 and O/0 errors. It keeps its own
+communication log and story. The eight-second focus in the example is a
+case-specific first pass after the full ±20-second OCR scan. Wider review windows
+can be requested for recordings where the title appears farther from the landmark.
+If the closing-reference comparison misses but a direct OCR scan of its recorded
+tail search window reads a production code, `--allow-tail-ocr` permits the review
+to consider that actual code. The closing landmark remains recorded as missing.
+
+For real local video and the existing OCR models, use the Jeremiah sample
+described in `data/subtitle_locations.md` (set `$video` to its path):
+
+```powershell
+uv run --extra agent --extra ocr episode_agent.py --video $video --guide data/jeremiah-season-1-titles.json --extractor ../video-subtitle-extractor --instructions "Look for the English title between 210 and 300 seconds, in the middle third of the screen. Verify it on multiple frames and match it against the episode list."
+```
+
+Alternatively, pass the epguides.com show URL directly. The MCP server's
+`get_episode_list` tool downloads the page on first use and caches it under
+`data/epguides-cache/`. `--season` limits the returned list while the cache
+contains the whole show. `--refresh-guide` requests an updated copy.
+
+```powershell
+uv run --extra agent --extra ocr episode_agent.py --video $video --guide https://epguides.com/Jeremiah/ --season 1 --extractor ../video-subtitle-extractor --instructions "Search for the English episode title between 210 and 300 seconds, in the middle third of the screen."
+```
+
+The importer also works independently of MCP and OCR:
+
+```powershell
+python epguides.py Jeremiah --season 1
+```
+
+### Repeatable real-video acceptance tests
+
+The first case is The West Wing, season 2. The reference recording has a single white Hebrew title on a black screen in
+the lower third, within the 02:00–08:00 search range and the normalized
+10%–90% frame bounds. `dark_background_only` filters out most dialogue
+subtitles before OCR. `single_line` directly recognizes a tight crop of the
+bright Hebrew title. The test checks the model's episode ID and its raw OCR
+evidence, then uses a separate narrow MCP scan to independently verify the
+observed title on distinct frames. It saves `verification.jsonl` and
+`verification.md` alongside the investigation. This checks actual observations,
+including when a model incorrectly claims that it has corroborated a title.
+
+```powershell
+$env:VIDUTILS_RUN_REAL_EPISODE_TESTS = '1'
+uv run --extra agent --extra ocr pytest tests/test_real_episode_investigations.py -q
+```
+
+Each JSON file under `tests/episode_cases/` defines a recording, its episode
+guide and natural-language search instructions, its expected episode ID/title
+and raw OCR text, and independent verification settings. The expected answers
+are used by the test only. To add a recording, copy the existing JSON case and
+edit these fields. The tests automatically discover new cases. Run one case
+with `-k west_wing_s02e03`, or omit `-k` to run all cases.
+
+The second case, `west_wing_s05e12`, has an English title in the middle and a
+quoted Hebrew title in the lower third of the same black screen. Its expected
+OCR text is keyed by language (`ocr_text_by_language`) and it defines both
+regions in `verification.regions`. The test requires evidence from both
+languages during the investigation, and independently verifies that both
+titles appear on at least two identical source-frame timestamps. Dialogue
+subtitles and unrelated English headlines cannot satisfy this condition.
+
+The `jeremiah_s02e08` case supplies a reference frame through `--reference`.
+This enables the MCP `find_landmark` tool, which calls
+`locate_breaks.find_reference_matches` with its existing center-cropped,
+luminance-normalized, shift-tolerant MSE comparison. The LLM searches for a
+matching landmark and derives the subsequent title-search window from the
+returned timestamp. The test additionally requires the bilingual title
+evidence to fall within the case's `landmark.max_offset_seconds` after an
+actual landmark match. The expected landmark time is not supplied to the LLM.
+For a relative window, `scan_text(start=335, duration_seconds=60, ...)`
+computes the absolute end in Python; the model can alternatively supply
+`end=395` instead of `duration_seconds`.
+The stylized English font produces systematic OCR substitutions on individual
+raw frames, so this case permits 0.8 normalized string similarity for raw
+English verification, alongside exact Hebrew evidence on the same frames.
+The investigation itself must still contain the exact normalized titles and
+the actual episode-guide response.
+The case uses a four-call budget to make the intended sequence explicit: guide,
+landmark, English OCR, and narrow Hebrew OCR. Unrestricted attempts showed that
+the small local model could continue scanning dialogue after finding the title
+and change its answer incorrectly. This budget is a case setting, not a global
+limitation on future investigations.
+
+The `angel_s04e14` case uses a landmark and a Hebrew-only title over ordinary
+moving footage. It requires the final answer to cite the actual title OCR
+text (`expected.require_title_in_answer`), because an initial investigation
+matched the correct guide entry for the wrong reason, citing dialogue instead
+of the title. The case uses recognition-only Hebrew OCR and does not require
+a black background or bilingual evidence.
+
+The `angel_s04e14_two_signals` case adds a closing-credit reference supplied
+with `--closing-reference`. `find_closing_landmark` searches the final 30
+seconds by default. Its optional `ignore_y_band` excludes a normalized
+horizontal band from the existing locate_breaks MSE comparison, including
+a margin for pixel shifts, while preserving the original matched frame for
+OCR. `production_code_candidates` interprets a code using the operator's
+stated convention (initial digits = season, last two digits = nominal
+episode) and returns guide entries within ±2 episodes by default. This is
+advisory evidence; the actual Hebrew title remains necessary for a match.
+
+To validate a completed run without calling Ollama or OCR again, set
+`VIDUTILS_EPISODE_TRACE` to its `trace.jsonl` path and select the corresponding
+case with `-k`. If verification has not been saved, also enable the live test
+flag to perform only the independent scan. The live test uses the video path
+in the case file by default (override with `VIDUTILS_EPISODE_VIDEO` when selecting
+one case). `VIDUTILS_EPISODE_MODEL` and `VIDUTILS_OCR_EXTRACTOR` can override the
+local model and OCR location. Without the live flag or a saved trace, these
+acceptance tests are skipped in the regular test suite.
+
+The program prints its final answer and creates a timestamped run folder under
+the project's `investigations/` directory, containing `trace.jsonl` and `story.md`.
+The Markdown story is generated automatically, even if the investigation ends
+with an error. Both paths are printed. `--log` can override the log path, in
+which case the story is saved next to it with the same filename stem.
+The JSON log contains MCP startup, tool discovery, calls and results, full
+Ollama requests and responses, and the final answer. Each
+scan defaults to one sample every 0.5 seconds (0.25 seconds for close inspection).
+It is limited to 240 sampled frames or 120 seconds of video. The investigation
+has separate budgets of 960 sampled frames and 240 actual OCR calls, so
+classical CV can sample a wide area while OCR is limited to promising frames.
+`--max-tool-calls` defaults to 12.
+
+Temporal filtering is enabled by default in the MCP OCR tool. It uses the
+existing persistent-glyph composite method on up to three nearby samples
+within 0.75 seconds. Sparse samples use ordinary frame OCR, and a composite
+that produces no readable text falls back to the current raw frame. Specify
+`temporal=false` for independent frame OCR or a comparison. Composite
+observations report all contributing timestamps; overlapping composites are
+not independent confirmations.
+
+The agent also saves every actual OCR input by default, even when no text is
+recognized, under the run's `evidence/` directory. For a single-line title
+it saves the tight crop sent to the recognizer and, when applicable, the
+full temporal composite. The investigation story links to these PNGs.
+Use `--no-save-evidence` to disable saving. Simulated OCR has no actual image
+inputs to save.
+
+Read any investigation as a chronological story with:
+
+```powershell
+uv run --no-sync episode_investigation_story.py investigations/2026-12-20_18-25-21/trace.jsonl
+```
+
+Add `--output investigation-story.md` to save a Markdown report. The story
+shows the user's instructions, each tool call and its response, observations,
+the model's conclusion, and totals. It also works on incomplete logs.
+
+Run the automated transport and agent-loop tests without Ollama or OCR:
+
+```powershell
+uv run --extra agent pytest tests/test_episode_agent.py -q
+```
+
 Choose one season with known labels. Calibrate on a few episodes and evaluate on separate episodes. First run the Python baseline on the held-out clips. Then expose the same backend through MCP and compare player-only with player-plus-batch access. Include an expected title, a title outside the expected window, and a clip with no readable title or a misleading subtitle. Use English and Hebrew examples where the test material permits.
 
 Keep the model, catalog, clips, OCR engine, and maximum number of OCR frame evaluations the same across agent runs. Log decoded frames or video time scanned, tool calls, wall-clock time, correct IDs, wrong IDs, and abstentions. Review the traces to see which observations led to useful retries and whether a fixed rule could have made the same decision.

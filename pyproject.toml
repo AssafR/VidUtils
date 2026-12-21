@@ -39,6 +39,9 @@ ocr = [
     "nvidia-cuda-nvrtc-cu11; python_version < '3.14'",
     "nvidia-curand-cu11; python_version < '3.14'",
 ]
+agent = [
+    "mcp>=1.20,<2",
+]
 
 [tool.uv]
 # Use the same ONNX Runtime provider as the subtitle extractor.

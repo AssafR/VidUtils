@@ -318,13 +318,35 @@ class ReferenceCorrelationBatch:
         return [self.indices[i] for i in np.flatnonzero(possible.any(axis=1))]
 
 
-def prepare_reference(path: Path, max_pixel_shift: int) -> PreparedReference:
+def comparison_band_mask(ignore_y_band: tuple[float, float], max_pixel_shift: int) -> np.ndarray:
+    """Keep comparison pixels outside an ignored full-frame horizontal band.
+
+    The existing comparison box covers the central 50% of the source frame.
+    Expand the ignored rows by the allowed shift so variable content cannot
+    re-enter the comparison when a reference is shifted.
+    """
+    y0, y1 = ignore_y_band
+    if not 0 <= y0 < y1 <= 1:
+        raise ValueError("The ignored band must have ordered normalized y coordinates")
+    width, height = RESIZE_DIM_FOR_MSE
+    source_y = .25 + (np.arange(height) + .5) / (2 * height)
+    margin = max_pixel_shift / (2 * height)
+    keep = (source_y < y0 - margin) | (source_y > y1 + margin)
+    if not keep.any():
+        raise ValueError("The ignored band leaves no pixels in the comparison box")
+    return np.broadcast_to(keep[:, None], (height, width)).copy()
+
+
+def prepare_reference(path: Path, max_pixel_shift: int, comparison_mask: np.ndarray | None = None) -> PreparedReference:
     box = prepare_mse_comparison_box(_load_reference_bgr(path))
     shifts = range(-max_pixel_shift, max_pixel_shift + 1)
-    return PreparedReference.from_boxes(np.stack([
+    boxes = np.stack([
         np.roll(box, shift=(row, col), axis=(0, 1))
         for row in shifts for col in shifts
-    ]))
+    ])
+    if comparison_mask is not None:
+        boxes = boxes[:, comparison_mask][:, None, :]
+    return PreparedReference.from_boxes(boxes)
 
 
 def parse_duration(value: str) -> float:
@@ -376,6 +398,7 @@ def find_reference_matches(
     distance_method: Callable[[np.ndarray, np.ndarray], float] = (
         calculate_mse_between_frames
     ),
+    ignore_y_band: tuple[float, float] | None = None,
 ) -> list[ReferenceMatch]:
     """Keep the last sampled match in each fixed window opened by a first hit.
 
@@ -385,6 +408,8 @@ def find_reference_matches(
     closes, call ``on_match`` with its selected hit and skip ahead from that hit.
     Omit cuts that would leave less than `min_tail_s` before a known EOF.
     Pass None to report matches without the final-block constraint.
+    Optional ignore_y_band excludes normalized full-frame rows from both the
+    reference and candidate comparison, without modifying either image.
     """
     if not references:
         raise ValueError("at least one reference image is required")
@@ -418,9 +443,15 @@ def find_reference_matches(
         raise ValueError("min_tail_s must be finite and non-negative, or None")
 
     use_prepared_comparison = distance_method is calculate_mse_between_frames
+    comparison_mask = None
+    if ignore_y_band is not None:
+        if not use_prepared_comparison:
+            raise ValueError("An ignored band requires the prepared MSE comparison")
+        comparison_mask = comparison_band_mask(ignore_y_band, max_pixel_shift)
     if use_prepared_comparison:
         reference_images = [
-            (reference, prepare_reference(reference, max_pixel_shift))
+            (reference, prepare_reference(reference, max_pixel_shift, comparison_mask)
+             if comparison_mask is not None else prepare_reference(reference, max_pixel_shift))
             for reference in references
         ]
     else:
@@ -641,6 +672,8 @@ def find_reference_matches(
                     frame_box = prepare_video_comparison_box(
                         frame, use_bgr=use_bgr, reformatter=reformatter
                     )
+                    if comparison_mask is not None:
+                        frame_box = frame_box[comparison_mask][None, :]
                     frame_stats = (
                         FrameLuminanceStats.from_box(frame_box)
                         if bounded_normalize_luminance else None
