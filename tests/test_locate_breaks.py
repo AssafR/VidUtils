@@ -1,3 +1,6 @@
+import argparse
+
+from vidutils.cli import locate_breaks as locate_breaks_cli
 from pathlib import Path
 from io import StringIO
 from types import SimpleNamespace
@@ -5,8 +8,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import locate_breaks
-from utils import EtaTqdm, calculate_mse_between_frames
+import vidutils.breaks.locate_breaks as locate_breaks
+from vidutils.core.time_utils import parse_duration
+from vidutils.core.utils import EtaTqdm, calculate_mse_between_frames
 
 
 @pytest.mark.parametrize(
@@ -14,15 +18,15 @@ from utils import EtaTqdm, calculate_mse_between_frames
     [("25:30", 1530.0), ("1:02:03.5", 3723.5), ("12.25", 12.25)],
 )
 def test_parse_duration(value: str, expected: float) -> None:
-    assert locate_breaks.parse_duration(value) == expected
+    assert parse_duration(value) == expected
 
 
 @pytest.mark.parametrize(
     "value", ["", "1:60", "1:2:60", "-1", "1:2:3:4", "nan", "inf"]
 )
 def test_parse_duration_rejects_invalid_values(value: str) -> None:
-    with pytest.raises(locate_breaks.argparse.ArgumentTypeError):
-        locate_breaks.parse_duration(value)
+    with pytest.raises(argparse.ArgumentTypeError):
+        parse_duration(value)
 
 
 def test_format_clock_omits_fractional_seconds() -> None:
@@ -146,7 +150,7 @@ def test_main_writes_cut_points_to_custom_path(
         find_matches,
     )
 
-    assert locate_breaks.main(
+    assert locate_breaks_cli.main(
         [
             str(video),
             "--reference",
@@ -179,7 +183,7 @@ def test_main_creates_empty_cut_file_when_no_matches(
         lambda *_args, **_kwargs: [],
     )
 
-    assert locate_breaks.main(
+    assert locate_breaks_cli.main(
         [
             str(video),
             "--reference",
@@ -203,7 +207,7 @@ def test_main_requires_overwrite_for_existing_cuts_file(
     cuts_file.write_text("10.000000\n", encoding="utf-8")
 
     with pytest.raises(SystemExit) as error:
-        locate_breaks.main(
+        locate_breaks_cli.main(
             [
                 str(video),
                 "--reference",

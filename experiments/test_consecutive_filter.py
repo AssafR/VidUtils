@@ -3,7 +3,7 @@
 Test script to demonstrate the filter_stream_preserve_consecutivity function.
 """
 
-from vidfile_iterator import filter_stream_preserve_consecutivity, packet_data_type
+from vidutils.core.vidfile_iterator import filter_stream_preserve_consecutivity, packet_data_type
 from typing import Iterator
 import av
 
@@ -76,7 +76,7 @@ def test_with_real_filter_example():
     test_stream = create_test_packet_stream()
     
     # Use the existing filter function
-    from vidfile_iterator import filter_small_packets
+    from vidutils.core.vidfile_iterator import filter_small_packets
     
     # Apply the filter while preserving consecutivity
     filtered_streams = filter_stream_preserve_consecutivity(test_stream, filter_small_packets)

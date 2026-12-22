@@ -1,6 +1,6 @@
 import sys
-from display_utils import display_thumbnails_from_frames
-from vidfile_iterator import *
+from vidutils.core.display_utils import display_thumbnails_from_frames
+from vidutils.core.vidfile_iterator import *
 import av
 import av.container, av.packet, av.stream
 import itertools

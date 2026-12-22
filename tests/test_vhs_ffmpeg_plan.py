@@ -1,17 +1,17 @@
 import pytest
 from pathlib import Path
-from crop_area_detection import CropAnalysis, EdgeAnalysis
+from vidutils.crop.crop_area_detection import CropAnalysis, EdgeAnalysis
 
-from crop_plan import CropInsets, CropPlan
-from interlacing_recommendation import InterlacingRecommendation, recommend_interlacing
-from pal_cadence_probe import measure_field_window, synthetic_frames
-from vhs_ffmpeg_plan import (
+from vidutils.crop.crop_plan import CropInsets, CropPlan
+from vidutils.vhs.interlacing_recommendation import InterlacingRecommendation, recommend_interlacing
+from vidutils.vhs.pal_cadence_probe import measure_field_window, synthetic_frames
+from vidutils.vhs.vhs_ffmpeg_plan import (
     _needs_more_cadence, analyze_video, build_encode_command, build_video_parameters, format_cmd_command,
     format_powershell_command, customer_output_path, mixed_delivery_treatment,
 )
-from vhs_ffmpeg_plan import VideoAnalysis, plan_delivery
-from vhs_ffmpeg_plan import build_preview_command
-from audio_channel_analysis import AudioAnalysis
+from vidutils.vhs.vhs_ffmpeg_plan import VideoAnalysis, plan_delivery
+from vidutils.vhs.vhs_ffmpeg_plan import build_preview_command
+from vidutils.audio.audio_channel_analysis import AudioAnalysis
 
 
 def crop():
@@ -151,9 +151,9 @@ def test_inconclusive_cadence_expands_sample_once(monkeypatch):
         calls.append({**options, "exclude": list(options.get("exclude", ()))})
         return (25, [(0, still)]) if len(calls) == 1 else (25, [(100, moving)])
 
-    monkeypatch.setattr("vhs_ffmpeg_plan.sample_luma_windows", sample)
-    monkeypatch.setattr("vhs_ffmpeg_plan.analyze_crop_video", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("vhs_ffmpeg_plan._source_sar", lambda _path: None)
+    monkeypatch.setattr("vidutils.vhs.vhs_ffmpeg_plan.sample_luma_windows", sample)
+    monkeypatch.setattr("vidutils.vhs.vhs_ffmpeg_plan.analyze_crop_video", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("vidutils.vhs.vhs_ffmpeg_plan._source_sar", lambda _path: None)
     stages = []
     result = analyze_video(Path("capture.mkv"), seed=4, progress=stages.append)
     assert len(calls) == 2
@@ -181,9 +181,9 @@ def test_inconclusive_cadence_stops_after_three_extra_rounds(monkeypatch):
         calls.append(options["seed"])
         return 25, [(start, still)]
 
-    monkeypatch.setattr("vhs_ffmpeg_plan.sample_luma_windows", sample)
-    monkeypatch.setattr("vhs_ffmpeg_plan.analyze_crop_video", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("vhs_ffmpeg_plan._source_sar", lambda _path: None)
+    monkeypatch.setattr("vidutils.vhs.vhs_ffmpeg_plan.sample_luma_windows", sample)
+    monkeypatch.setattr("vidutils.vhs.vhs_ffmpeg_plan.analyze_crop_video", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("vidutils.vhs.vhs_ffmpeg_plan._source_sar", lambda _path: None)
     result = analyze_video(Path("capture.mkv"), seed=4)
     assert calls == [4, 5, 6, 7]
     assert (result.cadence_windows, result.cadence_extra_windows) == (4, 3)

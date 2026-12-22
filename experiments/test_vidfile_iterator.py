@@ -1,5 +1,5 @@
 import sys
-from vidfile_iterator import FileFrameIterator, stream_frames_from_packet, decode_packet_to_frames, flush_decoder
+from vidutils.core.vidfile_iterator import FileFrameIterator, stream_frames_from_packet, decode_packet_to_frames, flush_decoder
 import av
 
 def test_modern_decoding():

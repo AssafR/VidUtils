@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from streaming_regime import (
+from vidutils.trimming.streaming_regime import (
     EWMean,
     EWStd,
     FinalRegimeBreakDetector,

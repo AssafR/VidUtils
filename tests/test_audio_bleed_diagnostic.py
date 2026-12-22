@@ -1,7 +1,7 @@
 import numpy as np
 from scipy.signal import butter, sosfiltfilt
 
-from audio_bleed_diagnostic import compare_bleed_models
+from vidutils.audio.audio_bleed_diagnostic import compare_bleed_models
 
 
 def stereo_fixture(*, shared):

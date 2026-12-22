@@ -4,7 +4,7 @@ Debug script to see what's happening with packet filtering and frame decoding.
 """
 
 import sys
-from vidfile_iterator import *
+from vidutils.core.vidfile_iterator import *
 
 def debug_packet_filtering(filename: str):
     """Debug the packet filtering process step by step."""

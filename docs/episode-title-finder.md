@@ -25,7 +25,7 @@ Keep the core callable from Python. The batch pipeline, MCP tools, and class exe
 2. **Fixed offset from a reference frame.** Match a reference frame and use the time Y seconds after the match as the landmark.
 
 Both strategies can reuse the reference-frame matching infrastructure in
-[`locate_breaks.py`](../locate_breaks.py), including `prepare_reference` and
+[`locate_breaks.py`](../src/vidutils/breaks/locate_breaks.py), including `prepare_reference` and
 `PreparedReference` for scoring sampled frames against a template.
 For a closing slate, call `find_reference_matches(..., min_tail_s=None)` to
 allow hits in the last 30 seconds of the recording.
@@ -76,10 +76,10 @@ These examples show the sequence used in the first probe. Later windows were
 chosen from the observations of the previous steps.
 
 ```powershell
-uv run probe_video.py landmark $video --window 00:00 05:00 --reference data/buffy_s2_opening_01.png
-uv run probe_video.py transitions $video --window 03:51.224 03:55.224 --patch 0.125,0.125,0.875,0.66
-uv run probe_video.py glyphs $video --window 03:53.384 03:57.4 --patch 0.27,0.73,0.75,0.91
-uv run --extra ocr probe_video.py ocr $video --window 03:53.984 03:56.584 --patch 0.27,0.73,0.75,0.91 --language he --extractor ../video-subtitle-extractor
+uv run probe-video landmark $video --window 00:00 05:00 --reference data/buffy_s2_opening_01.png
+uv run probe-video transitions $video --window 03:51.224 03:55.224 --patch 0.125,0.125,0.875,0.66
+uv run probe-video glyphs $video --window 03:53.384 03:57.4 --patch 0.27,0.73,0.75,0.91
+uv run --extra ocr probe-video ocr $video --window 03:53.984 03:56.584 --patch 0.27,0.73,0.75,0.91 --language he --extractor ../video-subtitle-extractor
 ```
 
 The glyph probe reports the first and last sampled observations, a source
@@ -112,7 +112,7 @@ Try the complete conversation with simulated OCR first (no video or OCR models
 needed). The simulated title appears between 90 and 93 seconds.
 
 ```powershell
-uv run --extra agent episode_agent.py --demo --model qwen3:8b
+uv run --extra agent episode-agent --demo --model qwen3:8b
 ```
 
 For local models that support reasoning, add `--think` to the agent command to
@@ -242,7 +242,7 @@ reviewer with the actual OCR observations. The example code in the prompt only
 defines a pattern. Its final digits remain variable until OCR reads them.
 
 ```powershell
-uv run --extra agent --extra ocr episode_planned_agent.py --video $video --guide https://epguides.com/BuffytheVampireSlayer/ --season 2 --extractor ../video-subtitle-extractor --instructions $description --output investigations/buffy-fade
+uv run --extra agent --extra ocr episode-planned-agent --video $video --guide https://epguides.com/BuffytheVampireSlayer/ --season 2 --extractor ../video-subtitle-extractor --instructions $description --output investigations/buffy-fade
 ```
 
 The acquisition and model-review logs and stories are saved under the output
@@ -334,7 +334,7 @@ the generated translations affects the usefulness of this evidence. The trace
 records the suggestions, comparisons and original OCR separately.
 
 ```powershell
-uv run --extra agent --extra ocr episode_candidate_review.py --trace investigations/example/trace.jsonl --output investigations/example/review --language he --focus-seconds 8 --instructions "The Hebrew title is near the opening copyright landmark, between actor credits and spoken dialogue. Compare its actual meaning with the approximate production-code neighborhood."
+uv run --extra agent --extra ocr episode-candidate-review --trace investigations/example/trace.jsonl --output investigations/example/review --language he --focus-seconds 8 --instructions "The Hebrew title is near the opening copyright landmark, between actor credits and spoken dialogue. Compare its actual meaning with the approximate production-code neighborhood."
 ```
 
 The review accepts the production-code convention of season digits, letters and
@@ -350,7 +350,7 @@ For real local video and the existing OCR models, use the Jeremiah sample
 described in `data/subtitle_locations.md` (set `$video` to its path):
 
 ```powershell
-uv run --extra agent --extra ocr episode_agent.py --video $video --guide data/jeremiah-season-1-titles.json --extractor ../video-subtitle-extractor --instructions "Look for the English title between 210 and 300 seconds, in the middle third of the screen. Verify it on multiple frames and match it against the episode list."
+uv run --extra agent --extra ocr episode-agent --video $video --guide data/jeremiah-season-1-titles.json --extractor ../video-subtitle-extractor --instructions "Look for the English title between 210 and 300 seconds, in the middle third of the screen. Verify it on multiple frames and match it against the episode list."
 ```
 
 Alternatively, pass the epguides.com show URL directly. The MCP server's
@@ -359,13 +359,13 @@ Alternatively, pass the epguides.com show URL directly. The MCP server's
 contains the whole show. `--refresh-guide` requests an updated copy.
 
 ```powershell
-uv run --extra agent --extra ocr episode_agent.py --video $video --guide https://epguides.com/Jeremiah/ --season 1 --extractor ../video-subtitle-extractor --instructions "Search for the English episode title between 210 and 300 seconds, in the middle third of the screen."
+uv run --extra agent --extra ocr episode-agent --video $video --guide https://epguides.com/Jeremiah/ --season 1 --extractor ../video-subtitle-extractor --instructions "Search for the English episode title between 210 and 300 seconds, in the middle third of the screen."
 ```
 
 The importer also works independently of MCP and OCR:
 
 ```powershell
-python epguides.py Jeremiah --season 1
+uv run epguides Jeremiah --season 1
 ```
 
 ### Repeatable real-video acceptance tests
@@ -479,7 +479,7 @@ inputs to save.
 Read any investigation as a chronological story with:
 
 ```powershell
-uv run --no-sync episode_investigation_story.py investigations/2026-12-20_18-25-21/trace.jsonl
+uv run --no-sync episode-investigation-story investigations/2026-12-20_18-25-21/trace.jsonl
 ```
 
 Add `--output investigation-story.md` to save a Markdown report. The story
@@ -513,7 +513,7 @@ window and both location bands. Set `$video` to the path in
 calls are counted separately because one frame can invoke both engines.
 
 ```powershell
-uv run --extra ocr search_episode_title.py $video data/jeremiah-season-1-titles.json --extractor ../video-subtitle-extractor --window 03:30 05:00 --region en:0,0.30,1,0.70 --region he:0,0.70,1,1 --interval 1 --evidence jeremiah-title-evidence.png
+uv run --extra ocr search-episode-title $video data/jeremiah-season-1-titles.json --extractor ../video-subtitle-extractor --window 03:30 05:00 --region en:0,0.30,1,0.70 --region he:0,0.70,1,1 --interval 1 --evidence jeremiah-title-evidence.png
 ```
 
 The catalog uses objects with `id`, `title`, and optional `aliases`. Each
@@ -522,8 +522,8 @@ observation can corroborate the result when a matching alias is recorded.
 The CLI prints JSON with raw OCR, timestamps, boxes, and ranked candidates.
 
 Render a saved JSON result as text with
-`uv run episode_search_story.py result.json`, or pipe the search command's
-stdout into `uv run --no-sync episode_search_story.py`. The report leads with
+`uv run episode-search-story result.json`, or pipe the search command's
+stdout into `uv run --no-sync episode-search-story`. The report leads with
 the outcome, gives the strongest timestamped OCR evidence for the leading
 candidates, then shows a limited selection of other observations. Use
 `--candidates` and `--other-observations` to adjust the report length.

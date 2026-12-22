@@ -183,7 +183,7 @@ Frozen dataclass: **`index`**, **`x`** (raw scalar from the step), **`value`** (
 
 The notebook typically:
 
-1. Loads **`frame_metrics.csv`** (or equivalent).
+1. Loads **`data/samples/frame_metrics.csv`** (or equivalent).
 2. Picks a metric column (e.g. **`laplacian_variance`**).
 3. Computes pandas **`ewm(span=...).mean()`** on that column (default **`adjust=True`**).
 4. Computes a rolling "top half" mean over a window (same mathematical definition as **`RollingTopHalfMean`**).
@@ -215,8 +215,8 @@ The notebook may evolve independently (e.g. extra plots, `metric_legends`); this
 
 ```python
 import cv2
-from save_frame_from_file import get_image_iterator_from_file, iter_frame_metrics_rows
-from streaming_regime import (
+from vidutils.trimming.save_frame_from_file import get_image_iterator_from_file, iter_frame_metrics_rows
+from vidutils.trimming.streaming_regime import (
     notebook_aligned_jump_ratio_processor,
     FinalRegimeBreakDetector,
     run_jump_ratio_on_metric_rows,
@@ -247,7 +247,7 @@ else:
 ## 9. Example: metrics only (no jump ratio)
 
 ```python
-from save_frame_from_file import iter_frame_metrics_rows, get_image_iterator_from_file
+from vidutils.trimming.save_frame_from_file import iter_frame_metrics_rows, get_image_iterator_from_file
 
 fps = 25.0
 for row in iter_frame_metrics_rows(get_image_iterator_from_file("clip.mp4"), fps):
@@ -272,7 +272,7 @@ for row in iter_frame_metrics_rows(get_image_iterator_from_file("clip.mp4"), fps
 - **`FinalRegimeBreakDetector`** crossing semantics and NaN handling.
 - **`run_jump_ratio_on_metric_rows`** roundtrip vs pandas on dict rows.
 - Frame metrics: constants, first-frame temporal entropy, iterator keys and basic invariants.
-- Optional: if **`frame_metrics.csv`** exists at the **repository root**, jump ratios are checked against pandas on the **`laplacian_variance`** column (path resolved from `tests/`).
+- Optional: if **`data/samples/frame_metrics.csv`** exists, jump ratios are checked against pandas on the **`laplacian_variance`** column (path resolved from `tests/`).
 
 ---
 

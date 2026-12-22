@@ -1,5 +1,7 @@
 """Exercise the real MCP transport with a deterministic stand-in for Ollama."""
 
+from vidutils.cli import episode_agent as episode_agent_cli
+
 import asyncio
 import io
 import json
@@ -12,13 +14,13 @@ pytest.importorskip("mcp")
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from episode_agent import Trace, investigate
-import episode_agent
-import episode_mcp
-from episode_investigation_story import read_events, render_story
+from vidutils.episode.episode_agent import Trace, investigate
+import vidutils.episode.episode_agent as episode_agent
+import vidutils.episode.episode_mcp as episode_mcp
+from vidutils.episode.episode_investigation_story import read_events, render_story
 
 
-SERVER = Path(__file__).resolve().parents[1] / "episode_mcp.py"
+SERVER = "vidutils.cli.episode_mcp"
 
 
 def tool_call(name, **arguments):
@@ -41,7 +43,7 @@ def test_investigation_and_trace():
         return next(replies)
 
     async def exercise():
-        async with stdio_client(StdioServerParameters(command=sys.executable, args=[str(SERVER), "--demo"])) as streams:
+        async with stdio_client(StdioServerParameters(command=sys.executable, args=["-m", SERVER, "--demo"])) as streams:
             async with ClientSession(*streams) as session:
                 await session.initialize()
                 answer = await investigate(session, chat, "fake-model", "Find the title", Trace(log))
@@ -85,7 +87,7 @@ def test_investigation_story_displays_video_path_for_live_and_replay(tmp_path):
 
 def test_tool_budget():
     async def exercise():
-        async with stdio_client(StdioServerParameters(command=sys.executable, args=[str(SERVER), "--demo"])) as streams:
+        async with stdio_client(StdioServerParameters(command=sys.executable, args=["-m", SERVER, "--demo"])) as streams:
             async with ClientSession(*streams) as session:
                 await session.initialize()
                 answer = await investigate(session, lambda _: tool_call("get_episode_list"), "fake", "Find it",
@@ -96,7 +98,7 @@ def test_tool_budget():
 
 def test_default_interval_and_separate_ocr_budget():
     async def exercise():
-        async with stdio_client(StdioServerParameters(command=sys.executable, args=[str(SERVER), "--demo"])) as streams:
+        async with stdio_client(StdioServerParameters(command=sys.executable, args=["-m", SERVER, "--demo"])) as streams:
             async with ClientSession(*streams) as session:
                 await session.initialize()
                 arguments = {"start": 0, "end": 120, "region": [0, .3, 1, .7], "language": "en"}
@@ -139,9 +141,9 @@ def test_agent_writes_story_automatically(tmp_path, monkeypatch, fails):
     argv = ["--demo", "--log", str(log)]
     if fails:
         with pytest.raises(RuntimeError, match="Model unavailable"):
-            episode_agent.main(argv)
+            episode_agent_cli.main(argv)
     else:
-        episode_agent.main(argv)
+        episode_agent_cli.main(argv)
     story = log.with_suffix(".md").read_text(encoding="utf-8")
     assert log.exists()
     assert ("Model unavailable" if fails else "Matched S01E02") in story
@@ -154,8 +156,8 @@ def test_default_logs_are_grouped_by_investigation(tmp_path, monkeypatch):
 
     monkeypatch.setattr(episode_agent, "run", fake_run)
     monkeypatch.setattr(episode_agent, "INVESTIGATIONS_DIR", tmp_path / "investigations")
-    episode_agent.main(["--demo"])
-    episode_agent.main(["--demo"])
+    episode_agent_cli.main(["--demo"])
+    episode_agent_cli.main(["--demo"])
     folders = list((tmp_path / "investigations").iterdir())
     assert len(folders) == 2
     for folder in folders:
@@ -183,7 +185,7 @@ def test_mcp_episode_list_uses_epguides_once(monkeypatch):
 
 
 def test_landmark_tool_reuses_locate_breaks(monkeypatch, tmp_path):
-    import locate_breaks
+    import vidutils.breaks.locate_breaks as locate_breaks
 
     reference = tmp_path / "reference.png"
     reference.touch()
@@ -211,7 +213,7 @@ def test_landmark_tool_reuses_locate_breaks(monkeypatch, tmp_path):
 
 def test_closing_landmark_uses_tail_and_mask(monkeypatch, tmp_path):
     import av
-    import locate_breaks
+    import vidutils.breaks.locate_breaks as locate_breaks
     from contextlib import nullcontext
     from types import SimpleNamespace
 
@@ -291,8 +293,8 @@ def test_production_code_is_approximate_guide_neighborhood(tmp_path):
 
 
 def test_find_transitions_filters_fades_to_dark_and_reports_following_events(tmp_path, monkeypatch):
-    from video_probes import Transition
-    import video_probes
+    from vidutils.episode.video_probes import Transition
+    import vidutils.episode.video_probes as video_probes
 
     calls = []
 
@@ -325,8 +327,8 @@ def test_find_transitions_filters_fades_to_dark_and_reports_following_events(tmp
 
 
 def test_find_transitions_adaptive_fast_fade_and_vicinity(tmp_path, monkeypatch):
-    from video_probes import Transition
-    import video_probes
+    from vidutils.episode.video_probes import Transition
+    import vidutils.episode.video_probes as video_probes
 
     calls = []
 
@@ -361,7 +363,7 @@ def test_find_transitions_adaptive_fast_fade_and_vicinity(tmp_path, monkeypatch)
 
 def test_planned_workflow_interprets_example_as_variable_code_format():
     import re
-    from episode_planned_agent import production_pattern, validate_plan_step
+    from vidutils.episode.episode_planned_agent import production_pattern, validate_plan_step
 
     expression = production_pattern("5V05")
     assert re.fullmatch(expression, "5V07")
@@ -376,7 +378,7 @@ def test_planned_workflow_interprets_example_as_variable_code_format():
 
 def test_production_code_selection_retries_empty_model_response(monkeypatch):
     from types import SimpleNamespace
-    import episode_planned_agent
+    import vidutils.episode.episode_planned_agent as episode_planned_agent
 
     requests = []
 
@@ -420,10 +422,10 @@ def test_production_slate_always_uses_english_and_actual_tail(tmp_path, monkeypa
     from types import SimpleNamespace
     import av
     import numpy as np
-    import episode_title_finder
-    import search_episode_title
-    from episode_title_finder import TextLine
-    from video_sampling import VideoSample
+    import vidutils.episode.episode_title_finder as episode_title_finder
+    import vidutils.episode.search_episode_title as search_episode_title
+    from vidutils.episode.episode_title_finder import TextLine
+    from vidutils.core.video_sampling import VideoSample
 
     stream = SimpleNamespace(duration=120, time_base=1)
     monkeypatch.setattr(av, "open", lambda *_: nullcontext(SimpleNamespace(streams=SimpleNamespace(video=[stream]))))
@@ -480,10 +482,10 @@ def test_slate_code_candidates_rank_standalone_ocr_with_credit_context():
 def test_persistent_text_uses_actual_track_samples_and_both_polarities(tmp_path, monkeypatch):
     import cv2
     import numpy as np
-    import search_episode_title
-    import video_probes
-    from episode_title_finder import TextLine
-    from video_probes import GlyphTrack
+    import vidutils.episode.search_episode_title as search_episode_title
+    import vidutils.episode.video_probes as video_probes
+    from vidutils.episode.episode_title_finder import TextLine
+    from vidutils.episode.video_probes import GlyphTrack
 
     composite = np.full((80, 160, 3), 255, dtype=np.uint8)
     cv2.putText(composite, "TITLE", (30, 45), cv2.FONT_HERSHEY_SIMPLEX, .7, (0, 0, 0), 2)
@@ -528,7 +530,7 @@ def test_scan_around_calculates_window_and_uses_common_budget(tmp_path):
 
 
 def test_candidate_review_groups_actual_reads_and_resolves_ids():
-    from episode_candidate_review import choose_evidence, text_runs
+    from vidutils.episode.episode_candidate_review import choose_evidence, text_runs
 
     observations = [
         {"seconds": 99.5, "text": "שיחרור", "language": "he", "confidence": .80},
@@ -572,7 +574,7 @@ def test_compare_text_suggestions_mcp_preserves_ocr_and_character_differences(tm
     assert match["differences"] == [{"observed": "ו", "suggested": "ן", "operation": "replace"}]
     assert {item["suggestion"] for item in result["suggestion_matches"]} == {"תקופה אפלה", "העידן האפל"}
 
-    from episode_candidate_review import choose_evidence
+    from vidutils.episode.episode_candidate_review import choose_evidence
     episode = {"id": "S02E08", "title": "The Dark Age"}
     run = {"id": "T01", "text": match["observed_text"], "seconds": 204.501}
     selection = {"episode_id": episode["id"], "title_run_id": "T01", "raw_code": "unresolved", "explanation": "One substitution"}
@@ -582,7 +584,7 @@ def test_compare_text_suggestions_mcp_preserves_ocr_and_character_differences(tm
 
 
 def test_levenshtein_ranking_and_normalization():
-    from episode_title_finder import compare_text_suggestions, levenshtein_distance
+    from vidutils.episode.episode_title_finder import compare_text_suggestions, levenshtein_distance
 
     assert levenshtein_distance("", "abc") == 3
     assert levenshtein_distance("kitten", "sitting") == 3
@@ -599,7 +601,7 @@ def test_levenshtein_ranking_and_normalization():
 
 def test_translation_review_proposes_before_seeing_ocr(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    import episode_candidate_review
+    import vidutils.episode.episode_candidate_review as episode_candidate_review
     actual = "העידו האפל"
     source = tmp_path / "trace.jsonl"
     with source.open("w", encoding="utf-8") as stream:
@@ -647,7 +649,7 @@ def test_translation_review_proposes_before_seeing_ocr(tmp_path, monkeypatch):
 
 
 def test_candidate_review_requires_opt_in_to_tail_ocr_without_closing_match():
-    from episode_candidate_review import collect_evidence
+    from vidutils.episode.episode_candidate_review import collect_evidence
 
     def exchange(name, result):
         return [{"event": "mcp.request", "payload": {"name": name}},
@@ -669,7 +671,7 @@ def test_candidate_review_requires_opt_in_to_tail_ocr_without_closing_match():
 
 
 def test_discovery_replay_keeps_multiple_landmarks_and_actual_multiline_title():
-    from episode_candidate_review import collect_evidence
+    from vidutils.episode.episode_candidate_review import collect_evidence
 
     def exchange(name, result):
         return [{"event": "mcp.request", "payload": {"name": name}},
@@ -690,7 +692,7 @@ def test_discovery_replay_keeps_multiple_landmarks_and_actual_multiline_title():
 
 
 def test_discovery_review_rejects_unobserved_code_or_unsupported_title():
-    from episode_candidate_review import validate_review_selection
+    from vidutils.episode.episode_candidate_review import validate_review_selection
 
     selection = {"episode_id": "S03E21", "title_run_id": "T02", "raw_code": "3X8821", "explanation": "Title evidence"}
     reviews = [{"episode": {"id": "S03E21"}, "title_run_id": "T02", "supported": True}]
@@ -701,7 +703,7 @@ def test_discovery_review_rejects_unobserved_code_or_unsupported_title():
 
 
 def test_select_and_translate_title_are_independent_bounded_tasks():
-    from episode_candidate_review import select_title_runs, translate_observed_title
+    from vidutils.episode.episode_candidate_review import select_title_runs, translate_observed_title
 
     runs = [{"id": "T01", "text": "באפי ציידת הערפדים", "variants": ["באפי ציידת הערפדים"], "landmark_seconds": 310},
             {"id": "T02", "text": "טקס הסיום חלק א", "variants": ["טקס הסיום חלק א"], "landmark_seconds": 356}]
@@ -729,10 +731,10 @@ def test_select_and_translate_title_are_independent_bounded_tasks():
 
 def test_find_text_pattern_confirms_support_on_same_frame_and_stops(tmp_path, monkeypatch):
     import numpy as np
-    import episode_title_finder
-    import search_episode_title
-    from episode_title_finder import TextLine
-    from video_sampling import VideoSample
+    import vidutils.episode.episode_title_finder as episode_title_finder
+    import vidutils.episode.search_episode_title as search_episode_title
+    from vidutils.episode.episode_title_finder import TextLine
+    from vidutils.core.video_sampling import VideoSample
 
     def samples(*args):
         for i in range(6):
@@ -793,10 +795,10 @@ def test_find_text_pattern_tail_and_missing_support_in_demo():
 def test_temporal_default_and_actual_ocr_evidence(tmp_path, monkeypatch):
     import cv2
     import numpy as np
-    import episode_title_finder
-    import search_episode_title
-    from episode_title_finder import TextLine
-    from video_sampling import VideoSample
+    import vidutils.episode.episode_title_finder as episode_title_finder
+    import vidutils.episode.search_episode_title as search_episode_title
+    from vidutils.episode.episode_title_finder import TextLine
+    from vidutils.core.video_sampling import VideoSample
 
     images = []
     for background in (20, 40, 60):
@@ -837,5 +839,5 @@ def test_temporal_default_and_actual_ocr_evidence(tmp_path, monkeypatch):
         np.testing.assert_array_equal(cv2.imread(str(tmp_path / entry["file"])), expected)
     assert result["evidence"][-1]["composite_file"]
     assert (tmp_path / result["evidence"][-1]["composite_file"]).is_file()
-    from episode_investigation_story import describe_result
+    from vidutils.episode.episode_investigation_story import describe_result
     assert f"[OCR input]({result['evidence'][-1]['file']})" in describe_result("scan_text", result)

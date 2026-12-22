@@ -1,5 +1,5 @@
 import sys
-from vidfile_iterator import FileFrameIterator, decode_all_packets_with_flush, filter_small_packets
+from vidutils.core.vidfile_iterator import FileFrameIterator, decode_all_packets_with_flush, filter_small_packets
 import av
 
 def test_proper_decoding_with_flush():

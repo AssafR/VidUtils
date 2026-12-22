@@ -4,7 +4,7 @@ Test script to demonstrate the difference between individual packet decoding
 and flush-based decoding approaches.
 """
 
-from vidfile_iterator import (
+from vidutils.core.vidfile_iterator import (
     FileFrameIterator, 
     decode_packet_to_frames, 
     decode_packet_to_frames_with_state,

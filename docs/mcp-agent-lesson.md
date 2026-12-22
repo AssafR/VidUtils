@@ -8,7 +8,7 @@
 - Separate deterministic machine vision and text matching from linguistic reasoning.
 - Validate arguments, preserve evidence, prevent repeated actions and handle missing signals.
 
-The [lesson simulator](../episode_lesson_simulator.py) represents fictional recordings using prepared fade and OCR observations. It requires neither actual recordings nor OCR models. The real search controller in [episode_search_agent.py](../episode_search_agent.py) uses the same MCP-style tool contracts as it does during a real investigation. The actual character-comparison and production-code ranking functions are reused.
+The [lesson simulator](../src/vidutils/episode/episode_lesson_simulator.py) represents fictional recordings using prepared fade and OCR observations. It requires neither actual recordings nor OCR models. The real search controller in [episode_search_agent.py](../src/vidutils/episode/episode_search_agent.py) uses the same MCP-style tool contracts as it does during a real investigation. The actual character-comparison and production-code ranking functions are reused.
 
 The deterministic tests substitute a scripted model for Ollama. Its decisions are driven by assertions about the observations it receives. This makes the expected sequence repeatable and allows students to isolate errors in the application, tools or loop. A separate exercise runs the same simulator with a real local LLM.
 
@@ -45,7 +45,7 @@ Follow the corresponding `@server.tool()` method in `make_lesson_server`. Notice
 
 ### Exercises 02–05 — From a fixed search to an agent loop
 
-Open [episode_search_agent.py](../episode_search_agent.py), beginning with `search_title_as_agent`. Each iteration follows the same steps:
+Open [episode_search_agent.py](../src/vidutils/episode/episode_search_agent.py), beginning with `search_title_as_agent`. Each iteration follows the same steps:
 
 ```mermaid
 flowchart TD
@@ -81,14 +81,14 @@ The essential design principle is that the agent can choose a search strategy, w
 
 The final exercise combines several tools. MCP returns actual simulated slate candidates; Qwen selects one raw code and separately interprets its numbering convention. The real production-code tool obtains a neighborhood of fictional guide entries. The proposed title translation is compared with an OCR text containing one character error using the real MCP fuzzy comparison function.
 
-The last step uses the evidence checks in [episode_candidate_review.py](../episode_candidate_review.py). The application rejects an example code that was absent from the OCR and rejects an episode/title pair that did not pass independent review. It resolves the accepted IDs to the original observations and guide entry. The generated translation remains a proposed interpretation, preserving the actual OCR text.
+The last step uses the evidence checks in [episode_candidate_review.py](../src/vidutils/episode/episode_candidate_review.py). The application rejects an example code that was absent from the OCR and rejects an episode/title pair that did not pass independent review. It resolves the accepted IDs to the original observations and guide entry. The generated translation remains a proposed interpretation, preserving the actual OCR text.
 
 ## Run an interactive exercise with Qwen3:8b
 
 The simulator can also be used with the real local model rather than the deterministic stand-ins. Make sure Ollama is running and `qwen3:8b` is installed, then run:
 
 ```powershell
-uv run --extra agent episode_lesson_simulator.py --scenario direct --model qwen3:8b --output investigations/lesson-direct
+uv run --extra agent episode-lesson-simulator --scenario direct --model qwen3:8b --output investigations/lesson-direct
 ```
 
 Available scenarios are `direct`, `window_miss`, `competing_landmarks`, `ocr_refinement` and `missing_title`. Select a new output directory for each run so the communication log remains intact.
@@ -100,7 +100,7 @@ In a live Qwen3:8b verification of the introductory scenario, the model located 
 To host the simulator as a standalone MCP stdio server:
 
 ```powershell
-uv run --extra agent episode_lesson_simulator.py --scenario ocr_refinement --stdio
+uv run --extra agent episode-lesson-simulator --scenario ocr_refinement --stdio
 ```
 
 Use this command as the server entry point in an MCP client or inspector. The client can discover and invoke the same tools used by the lesson tests.

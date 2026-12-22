@@ -29,7 +29,7 @@ decoded samples. Use `--windows`, `--window-frames`, and `--seed` to adjust
 sampling. Pass `--full-scan` to produce the original sequential traces when
 samples are ambiguous or when segment-level coverage matters.
 
-Run `uv run interlacing_recommendation.py path/to/clip-crop-16.csv` on an existing
+Run `uv run interlacing-recommendation path/to/clip-crop-16.csv` on an existing
 probe trace. Code can pass the rows from `measure_field_window` directly to
 `recommend_interlacing`. The first frame and gaps without usable transition
 data do not contribute a pairing vote. The report prints window counts and an

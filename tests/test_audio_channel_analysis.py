@@ -3,7 +3,7 @@ import wave
 import numpy as np
 import pytest
 
-from audio_channel_analysis import AudioAnalysis, _bleed_consensus, analyze_audio
+from vidutils.audio.audio_channel_analysis import AudioAnalysis, _bleed_consensus, analyze_audio
 
 
 def test_dominant_channel_fallback_still_requires_copy_evidence_and_no_reversal():
@@ -15,7 +15,7 @@ def test_dominant_channel_fallback_still_requires_copy_evidence_and_no_reversal(
     assert _bleed_consensus(votes, True, channel_levels=levels) is None
     assert _bleed_consensus(votes, False, channel_levels=levels[:-1] + [(0, False)]) is None
     assert _bleed_consensus(votes, False, channel_levels=levels[1:] + [(1, False)]) is None
-from vhs_ffmpeg_plan import VideoParameters, build_encode_command
+from vidutils.vhs.vhs_ffmpeg_plan import VideoParameters, build_encode_command
 
 
 def test_bleed_majority_accepts_uncertainty_but_not_conflicting_audio():

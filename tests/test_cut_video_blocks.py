@@ -1,3 +1,4 @@
+from vidutils.cli import cut_video_blocks as cut_video_blocks_cli
 from contextlib import contextmanager
 from pathlib import Path
 import sys
@@ -5,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import cut_video_blocks
-from utils import snap_ranges_to_keyframes
+import vidutils.breaks.cut_video_blocks as cut_video_blocks
+from vidutils.core.utils import snap_ranges_to_keyframes
 
 
 def test_targeted_keyframe_seeks_match_full_scan(monkeypatch):
@@ -141,7 +142,7 @@ def test_block_cutter_uses_shared_default_cuts_path(
 
     monkeypatch.setattr(cut_video_blocks.subprocess, "run", run)
 
-    assert cut_video_blocks.main([str(video), "--dry-run"]) == 0
+    assert cut_video_blocks_cli.main([str(video), "--dry-run"]) == 0
 
     assert "recording.part_00.mkv" in capsys.readouterr().out
 
@@ -221,7 +222,7 @@ def test_main_dry_run_shows_adjacent_blocks_and_safety(
 
     monkeypatch.setattr(cut_video_blocks.subprocess, "run", run)
 
-    assert cut_video_blocks.main(
+    assert cut_video_blocks_cli.main(
         [str(video), "--safety", "2", "--dry-run"]
     ) == 0
 
@@ -264,7 +265,7 @@ def test_main_runs_ffmpeg_for_each_block(
     monkeypatch.setattr(cut_video_blocks.shutil, "which", lambda name: name)
     monkeypatch.setattr(cut_video_blocks.subprocess, "run", run)
 
-    assert cut_video_blocks.main(
+    assert cut_video_blocks_cli.main(
         [str(video), "--cuts-file", str(custom_cuts_file)]
     ) == 0
 
@@ -297,7 +298,7 @@ def test_main_supports_one_based_output_indices(
     monkeypatch.setattr(cut_video_blocks.shutil, "which", lambda name: name)
     monkeypatch.setattr(cut_video_blocks.subprocess, "run", run)
 
-    assert cut_video_blocks.main(
+    assert cut_video_blocks_cli.main(
         [str(video), "--start-index", "1", "--dry-run"]
     ) == 0
 

@@ -1,9 +1,9 @@
 from types import SimpleNamespace
 
-from crop_area_detection import CropAnalysis, EdgeAnalysis
-from interlacing_recommendation import InterlacingRecommendation
-from vhs_convert import main
-from vhs_ffmpeg_plan import VideoAnalysis, build_preview_command, format_cmd_command, plan_delivery
+from vidutils.crop.crop_area_detection import CropAnalysis, EdgeAnalysis
+from vidutils.vhs.interlacing_recommendation import InterlacingRecommendation
+from vidutils.cli.vhs_convert import main
+from vidutils.vhs.vhs_ffmpeg_plan import VideoAnalysis, build_preview_command, format_cmd_command, plan_delivery
 
 
 def stub_analysis(monkeypatch, *, decided=True):
@@ -17,7 +17,7 @@ def stub_analysis(monkeypatch, *, decided=True):
         if decided else {"inconclusive": 12},
     )
     evidence = VideoAnalysis(crop, cadence, 612, 12, None, source_fps=25)
-    monkeypatch.setattr("vhs_convert.analyze_video", lambda *args, **kwargs: evidence)
+    monkeypatch.setattr("vidutils.vhs.vhs_convert.analyze_video", lambda *args, **kwargs: evidence)
     return evidence
 
 
@@ -36,7 +36,7 @@ def test_cli_reports_then_runs_exact_shared_plan(tmp_path, monkeypatch, capsys):
         assert command == expected.command and not check
         return SimpleNamespace(returncode=3)
 
-    monkeypatch.setattr("vhs_convert.subprocess.run", run)
+    monkeypatch.setattr("vidutils.vhs.vhs_convert.subprocess.run", run)
     assert main([str(source), "--mkv", "--265"]) == 3
     assert "FFmpeg exited with status 3" in capsys.readouterr().err
 
@@ -48,7 +48,7 @@ def test_cli_never_runs_for_dry_run_or_unresolved_cadence(tmp_path, monkeypatch,
     def unexpected(*args, **kwargs):
         raise AssertionError("FFmpeg was started")
 
-    monkeypatch.setattr("vhs_convert.subprocess.run", unexpected)
+    monkeypatch.setattr("vidutils.vhs.vhs_convert.subprocess.run", unexpected)
     stub_analysis(monkeypatch)
     assert main([str(source), "--dry-run"]) == 0
     assert "FFmpeg command" in capsys.readouterr().out
@@ -71,7 +71,7 @@ def test_review_batch_expands_patterns_and_continues_after_failure(tmp_path, mon
             "leave as-is": 4, "inconclusive": 2,
         }
 
-    monkeypatch.setattr("vhs_convert._convert_one", convert)
+    monkeypatch.setattr("vidutils.vhs.vhs_convert._convert_one", convert)
     assert main([str(tmp_path / "*.mkv"), "--cuda-cleanup", "--snap-size"],
                 review_defaults=True) == 2
     assert calls == [
@@ -93,10 +93,10 @@ def test_review_batch_expands_patterns_and_continues_after_failure(tmp_path, mon
 
 
 def test_non_interactive_app_dispatches_without_starting_tk(monkeypatch):
-    from vhs_review_app import main as review
+    from vidutils.cli.vhs_review import main as review
 
     calls = []
-    monkeypatch.setattr("vhs_convert.main",
+    monkeypatch.setattr("vidutils.cli.vhs_convert.main",
                         lambda argv, **kw: calls.append((argv, kw)) or 0)
     assert review(["--non-interactive", "clip*.mkv", "--no-mkv", "--264", "--encode"]) == 0
     assert calls == [(["clip*.mkv", "--no-mkv", "--264", "--encode"], {"review_defaults": True})]
@@ -134,8 +134,8 @@ def test_batch_shows_a_separate_scanning_bar_for_each_file(tmp_path, monkeypatch
         scan_progress("Complete", 1)
         return evidence
 
-    monkeypatch.setattr("vhs_convert.tqdm", Bar)
-    monkeypatch.setattr("vhs_convert.analyze_video", inspect)
+    monkeypatch.setattr("vidutils.vhs.vhs_convert.tqdm", Bar)
+    monkeypatch.setattr("vidutils.vhs.vhs_convert.analyze_video", inspect)
     assert main([str(tmp_path / "*.mkv")], review_defaults=True) == 0
     summary = capsys.readouterr().out.split("Batch finished.")[1]
     assert "one.mkv  Deinterlace 2x  Encode AAC  706x564  2/12/0/12" in summary

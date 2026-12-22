@@ -14,7 +14,7 @@ The default `--reference-order exact` picks the lowest MSE across all references
 Adaptive mode can report a different reference and MSE for the same cut.
 Use `--profile` to print cumulative function timings for either mode.
 
-Run `uv run deduplicate_references.py --reference "refs\*.png"` to preview
+Run `uv run deduplicate-references --reference "refs\*.png"` to preview
 duplicates before scanning. The default threshold matches the video scanner.
 The preview checks all unique pairs. Use the same shift and luminance
 settings as the video scan. Each duplicate must match its retained
@@ -46,7 +46,7 @@ avoid setting up the conversion context for every frame. Direct luma and
 BGR-derived scores can differ slightly near the match threshold.
 
 ```powershell
-uv run .\locate_breaks.py "G:\Manual Recordings\Manual Recordings\בודקת_20261024_01300520.mkv" `
+uv run locate-breaks "G:\Manual Recordings\Manual Recordings\בודקת_20261024_01300520.mkv" `
   --reference "C:\Users\Assaf\Pictures\vlcsnap-2026-10-24-11h55m04s824.png" `
   --skip-ahead 25:30 `
   --max-matches 3
@@ -63,10 +63,10 @@ nearest millisecond, with no header.
 may be supplied more than once:
 
 ```powershell
-uv run .\locate_breaks.py input.mkv `
+uv run locate-breaks input.mkv `
   --reference first.png --reference second.png `
   --skip-ahead 25:30 --start-at 1 --threshold 100
-uv run .\locate_breaks.py input.mkv `
+uv run locate-breaks input.mkv `
   --reference first.png --skip-ahead 25:30 --use-bgr --cuts-file custom-list.txt
 ```
 
@@ -107,9 +107,9 @@ Use the source video and its matching `.cuts.txt` file to stream-copy blocks
 from the start of the video, through each cut point, to the end:
 
 ```powershell
-uv run .\cut_video_blocks.py "G:\Manual Recordings\Manual Recordings\בודקת_20261024_01300520.mkv"
-uv run .\cut_video_blocks.py input.mkv --safety 2.5
-uv run .\cut_video_blocks.py input.mkv --safety 00:00:02.500 --dry-run
+uv run cut-video-blocks "G:\Manual Recordings\Manual Recordings\בודקת_20261024_01300520.mkv"
+uv run cut-video-blocks input.mkv --safety 2.5
+uv run cut-video-blocks input.mkv --safety 00:00:02.500 --dry-run
 ```
 
 For example, if `input.cuts.txt` contains only `0:42`, the requested ranges
@@ -120,7 +120,7 @@ before safety padding and keyframe alignment. If the list starts with
 For the representative recording, the normal command is:
 
 ```powershell
-uv run .\cut_video_blocks.py `
+uv run cut-video-blocks `
   "G:\Manual Recordings\Manual Recordings\בודקת_20261024_01300520.mkv"
 ```
 
@@ -144,7 +144,7 @@ Numbering starts at `_00`, not `_01`, by default. Use `--start-index 1` when
 one-based output names are preferred:
 
 ```powershell
-uv run .\cut_video_blocks.py input.mkv --start-index 1
+uv run cut-video-blocks input.mkv --start-index 1
 ```
 
 This produces `input_01.mkv`, `input_02.mkv`, and so on. The two-digit padding
@@ -156,7 +156,7 @@ files are protected unless `--overwrite` is supplied.
 To add a two-second overlap on both sides of every block, use:
 
 ```powershell
-uv run .\cut_video_blocks.py `
+uv run cut-video-blocks `
   "G:\Manual Recordings\Manual Recordings\בודקת_20261024_01300520.mkv" `
   --safety 00:00:02
 ```
@@ -182,7 +182,7 @@ By default, it finds the cut list at `{video-stem}.cuts.txt` beside the source;
 pass `--cuts-file path` to select a different list:
 
 ```powershell
-uv run .\cut_video_blocks.py input.mkv --cuts-file custom-list.txt
+uv run cut-video-blocks input.mkv --cuts-file custom-list.txt
 ```
 
 Both scripts call the shared `default_cuts_file_path` helper from
@@ -231,7 +231,7 @@ the same timestamp shift relative to the source, with 480 ms of audio
 before the first video frame. These results are specific to those samples.
 
 Each FFmpeg command also applies the triage-remux structure used by the
-attached `fix_video_file.ps1` workflow: regenerate missing timestamps with
+attached `scripts/fix_video_file.ps1` workflow: regenerate missing timestamps with
 `-fflags +genpts`, tolerate decode errors during demux with
 `-err_detect ignore_err`, use larger probe/analyze limits, preserve all
 streams, metadata, and chapters, copy streams without re-encoding, start
@@ -250,10 +250,10 @@ metric, or timestamp formatter.
 
 | Existing code reused | Responsibility in `locate_breaks.py` |
 |---|---|
-| [`save_frame_from_file.py`](../save_frame_from_file.py): `_load_reference_bgr` | Loads each reference once into the BGR representation expected by the existing matcher. |
-| [`utils.py`](../utils.py): `calculate_mse_between_frames` | Performs the established grayscale, center-cropped, resized MSE comparison. |
-| [`utils.py`](../utils.py): `EtaTqdm` | Supplies the project's shared progress-bar behavior, including ETA postfixes for both iterator-driven and manually updated scans. |
-| [`trim_padding.py`](../trim_padding.py): `format_hms` | Formats stream-relative seconds for readable output. |
+| [`save_frame_from_file.py`](../src/vidutils/trimming/save_frame_from_file.py): `_load_reference_bgr` | Loads each reference once into the BGR representation expected by the existing matcher. |
+| [`utils.py`](../src/vidutils/core/utils.py): `calculate_mse_between_frames` | Performs the established grayscale, center-cropped, resized MSE comparison. |
+| [`utils.py`](../src/vidutils/core/utils.py): `EtaTqdm` | Supplies the project's shared progress-bar behavior, including ETA postfixes for both iterator-driven and manually updated scans. |
+| [`trim_padding.py`](../src/vidutils/trimming/trim_padding.py): `format_hms` | Formats stream-relative seconds for readable output. |
 | PyAV, already used by the video-processing code | Opens the first video stream, provides frame PTS and time base, decodes frames, and seeks to keyframes after matches. |
 
 The feature-specific code is limited to scheduling comparisons, applying the
@@ -319,7 +319,7 @@ horizontally by every independent integer offset in the inclusive range
 For example:
 
 ```powershell
-uv run .\locate_breaks.py input.mkv `
+uv run locate-breaks input.mkv `
   --reference reference.png `
   --skip-ahead 25:30 `
   --max-pixel-shift 3
@@ -507,7 +507,7 @@ reference images; by default, every run appends rows to
 For one expected occurrence:
 
 ```powershell
-uv run .\investigate_mse.py `
+uv run investigate-mse `
   "G:\Manual Recordings\Manual Recordings\בודקת.mkv" `
   --reference "C:\Users\Assaf\Pictures\vlcsnap-2026-10-24-13h54m29s591.png" `
   --expected 00:57:35 `
@@ -522,7 +522,7 @@ repeated, but each repeated `--reference` must have exactly one corresponding
 expected timestamp:
 
 ```powershell
-uv run .\investigate_mse.py input.mkv `
+uv run investigate-mse input.mkv `
   --reference first.png --expected 00:29:34 `
   --reference second.png --expected 00:57:35 `
   --window 30
@@ -562,13 +562,13 @@ created.
 | Cut the full timeline | The cutter starts at zero, splits at each listed timestamp, and writes a final block through EOF. |
 | Default to stream-copy and no safety expansion | Blocks are not re-encoded. `--safety` defaults to zero; a positive value expands both ends of each interval and the start is clamped to zero. This deliberately permits overlap but does not provide frame-accurate boundaries. |
 | Protect existing files | Existing cut lists and block outputs are not replaced by default. The explicit `--overwrite` option is required to replace them; `--dry-run` lets the block commands be inspected without executing FFmpeg. |
-| Stabilize each output during cutting | The cutter incorporates the remux flags described in the appendix below. It does not run the separate post-remux verification stage from `fix_video_file.ps1`. |
+| Stabilize each output during cutting | The cutter incorporates the remux flags described in the appendix below. It does not run the separate post-remux verification stage from `scripts/fix_video_file.ps1`. |
 
 ## Appendix: Video stream stabilization logic
 
 `cut_video_blocks.py` applies a triage-remux-style FFmpeg command to every
 requested interval, based on `Invoke-TriageRemux` in the attached
-`fix_video_file.ps1`. It combines the seek and duration for the block with
+`scripts/fix_video_file.ps1`. It combines the seek and duration for the block with
 timestamp, probing, stream-mapping, and packaging options. This is intended to
 make copied streams more robust when the source has imperfect timestamps,
 unknown streams, or transport-stream AAC audio; it does not repair arbitrary

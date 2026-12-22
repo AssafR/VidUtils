@@ -3,7 +3,7 @@
 Example usage of filter_stream_preserve_consecutivity with video processing.
 """
 
-from vidfile_iterator import (
+from vidutils.core.vidfile_iterator import (
     FileFrameIterator, 
     filter_stream_preserve_consecutivity, 
     filter_small_packets,

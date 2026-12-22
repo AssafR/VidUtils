@@ -9,8 +9,8 @@ import pytest
 
 pytest.importorskip("mcp")
 
-from episode_agent import Trace
-import episode_search_agent
+from vidutils.episode.episode_agent import Trace
+import vidutils.episode.episode_search_agent as episode_search_agent
 
 
 def test_search_agent_chooses_next_window_from_actual_results(monkeypatch):

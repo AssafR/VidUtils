@@ -4,8 +4,8 @@ import cv2
 import numpy as np
 import pytest
 
-import video_probes
-from video_sampling import VideoSample
+import vidutils.episode.video_probes as video_probes
+from vidutils.core.video_sampling import VideoSample
 
 
 @pytest.mark.parametrize("levels,expected", [
@@ -56,8 +56,8 @@ def test_landmark_ignores_changes_outside_patch(monkeypatch, tmp_path):
 
 
 def test_locate_breaks_band_mask_ignores_variable_code(tmp_path):
-    from locate_breaks import comparison_band_mask, prepare_reference
-    from utils import prepare_mse_comparison_box
+    from vidutils.breaks.locate_breaks import comparison_band_mask, prepare_reference
+    from vidutils.core.utils import prepare_mse_comparison_box
 
     reference = np.zeros((192, 192, 3), dtype=np.uint8)
     cv2.putText(reference, "COPYRIGHT", (30, 55), cv2.FONT_HERSHEY_SIMPLEX, .6, (240,) * 3, 2)

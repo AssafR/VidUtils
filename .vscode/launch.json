@@ -5,7 +5,7 @@
             "name": "Debug locate_noise",
             "type": "python",
             "request": "launch",
-            "program": "${workspaceFolder}/locate_noise.py",
+            "module": "vidutils.cli.locate_noise",
             "console": "integratedTerminal",
             "args": [
               "C:\\users\\assaf\\Desktop\\Temporary\\Video_With_Noise_2.mkv"

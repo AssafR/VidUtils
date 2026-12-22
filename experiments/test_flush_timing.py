@@ -1,5 +1,5 @@
 import sys
-from vidfile_iterator import FileFrameIterator, decode_packet_to_frames, flush_decoder
+from vidutils.core.vidfile_iterator import FileFrameIterator, decode_packet_to_frames, flush_decoder
 import av
 
 def test_flush_timing():

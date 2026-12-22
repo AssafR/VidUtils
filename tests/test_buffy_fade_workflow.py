@@ -9,8 +9,8 @@ import sys
 
 import pytest
 
-from episode_investigation_story import read_events, tool_result
-from episode_title_finder import normalize_title
+from vidutils.episode.episode_investigation_story import read_events, tool_result
+from vidutils.episode.episode_title_finder import normalize_title
 
 
 PROMPT = ('In the first five minutes there is a fade-out to (almost) black. Closely after it, you are supposed '
@@ -30,7 +30,7 @@ def test_buffy_fade_investigation():
         assert video.is_file()
         root = Path(__file__).resolve().parent.parent
         output = root / "investigations" / datetime.now().strftime("buffy-fade-%Y-%m-%d_%H-%M-%S-%f")
-        subprocess.run([sys.executable, str(root / "episode_planned_agent.py"), "--video", str(video),
+        subprocess.run([sys.executable, "-m", "vidutils.cli.episode_planned_agent", "--video", str(video),
             "--guide", "https://epguides.com/BuffytheVampireSlayer/", "--season", "2",
             "--extractor", os.getenv("VIDUTILS_OCR_EXTRACTOR", "../video-subtitle-extractor"),
             "--instructions", PROMPT, "--output", str(output), "--model", "qwen3:8b"], check=True)

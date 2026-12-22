@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import pytest
 
-from crop_area_detection import (
+from vidutils.crop.crop_area_detection import (
     _edge_visibility,
     _weighted_depth,
     analyze_crop_frame,
@@ -14,8 +14,8 @@ from crop_area_detection import (
     draw_crop_overlay,
     resolve_crop,
 )
-from crop_edge_measurement import EdgeObservation, measure_frame_edges
-from crop_video import SampledFrame
+from vidutils.crop.crop_edge_measurement import EdgeObservation, measure_frame_edges
+from vidutils.crop.crop_video import SampledFrame
 
 
 DATA = Path(__file__).resolve().parents[1] / "data"
@@ -151,7 +151,7 @@ def test_recurring_gray_side_bars_and_dark_scene_with_no_fixed_boundary():
 
 
 def test_black_bar_depths_distinguish_a_bright_subtitle_from_full_frame_picture():
-    from crop_layout import letterbox_outliers
+    from vidutils.crop.crop_layout import letterbox_outliers
 
     layouts = [(85, 59)] * 10 + [(163, None)]
     mattes = [(86, 89)] * 10 + [(2, 180)]

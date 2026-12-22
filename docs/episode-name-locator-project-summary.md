@@ -382,19 +382,19 @@ Run commands from the VidUtils repository using local videos, the appropriate OC
 
 ```powershell
 # Simulated version of the end-to-end MCP conversation.
-uv run --extra agent episode_agent.py --demo --model qwen3:8b
+uv run --extra agent episode-agent --demo --model qwen3:8b
 
 # Fixed baseline on an explicitly chosen window.
-uv run --extra ocr search_episode_title.py $video data/jeremiah-season-1-titles.json --extractor ../video-subtitle-extractor --window 03:30 05:00 --region en:0,0.30,1,0.70 --region he:0,0.70,1,1 --interval 1 --evidence title-evidence.png
+uv run --extra ocr search-episode-title $video data/jeremiah-season-1-titles.json --extractor ../video-subtitle-extractor --window 03:30 05:00 --region en:0,0.30,1,0.70 --region he:0,0.70,1,1 --interval 1 --evidence title-evidence.png
 
 # General-purpose LLM tool loop.
-uv run --extra agent --extra ocr episode_agent.py --video $video --guide https://epguides.com/Jeremiah/ --season 1 --extractor ../video-subtitle-extractor --instructions $description
+uv run --extra agent --extra ocr episode-agent --video $video --guide https://epguides.com/Jeremiah/ --season 1 --extractor ../video-subtitle-extractor --instructions $description
 
 # Structured acquisition and evidence review, flexible season/code discovery.
-uv run --extra agent --extra ocr episode_planned_agent.py --video $video --guide https://epguides.com/BuffytheVampireSlayer/ --season 4 --extractor ../video-subtitle-extractor --instructions $description --discover-production --output investigations/example
+uv run --extra agent --extra ocr episode-planned-agent --video $video --guide https://epguides.com/BuffytheVampireSlayer/ --season 4 --extractor ../video-subtitle-extractor --instructions $description --discover-production --output investigations/example
 
 # Re-render a saved investigation as a chronological story.
-uv run --no-sync episode_investigation_story.py investigations/example/trace.jsonl
+uv run --no-sync episode-investigation-story investigations/example/trace.jsonl
 
 # Test the MCP agent without requiring a real recording.
 uv run --extra agent pytest tests/test_episode_agent.py tests/test_episode_search_agent.py -q

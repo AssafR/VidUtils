@@ -2,7 +2,7 @@
 Experiments with video processing.
 
 For reference-image break detection, see [the break detection guide](docs/CUT_BREAKS.MD).
-`locate_breaks.py` uses the decoded Y (luma) plane for grayscale matching
+The `locate-breaks` command uses the decoded Y (luma) plane for grayscale matching
 when supported. Use `--use-bgr` for BGR-derived grayscale with a converter
 reused across frames.
 
@@ -25,11 +25,33 @@ For episode-agent and OCR utilities, install the relevant extras with
 `uv sync --inexact --extra agent --extra ocr`.
 
 The registered commands are listed in `[project.scripts]` in
-[`pyproject.toml`](pyproject.toml). Existing root Python scripts remain usable
-while their implementations are migrated into the package. For example and
-experiment scripts, run `uv run examples/modern_decode_example.py input.mkv` or
+[`pyproject.toml`](pyproject.toml). Directly runnable Python launchers live in [`src/utils/`](src/utils/).
+They delegate to the installed package. Windows repair scripts live in
+[`scripts/`](scripts/). Existing absolute paths to former root scripts must
+be updated to use their new locations.
+
+```powershell
+uv run src/utils/trim_padding.py input.mkv --dry-run
+.\scripts\fix_video_file.cmd input.ts
+```
+
+Implementations live in `src/vidutils/`, grouped by feature. Command-line
+interfaces live in `src/vidutils/cli/`. For example and experiment scripts, run `uv run examples/modern_decode_example.py input.mkv` or
 `uv run experiments/test_file.py input.mkv` from the project directory.
-Notebooks are in `notebooks/` and automated tests are in `tests/`.
+Notebooks are in `notebooks/`, automated tests are in `tests/`, and the saved
+metrics and reference-image samples are in `data/samples/`.
+
+## Package layout
+
+- `core/`: shared decoding, video sampling, time and path handling, and file renaming.
+- `trimming/`: padding and noise detection, trimming, and boundary inspection.
+- `breaks/`: reference matching and cutting video blocks.
+- `crop/`, `audio/`, `vhs/`: crop detection, audio analysis, and VHS conversion and review.
+- `episode/`: episode recognition, OCR, video probes, MCP tools, and agents.
+- `cli/`: command-line argument parsing and orchestration.
+
+Import processing functions from their qualified package modules. For example,
+`from vidutils.trimming.trim_padding import find_content_range`.
 
 ## Renumber files
 

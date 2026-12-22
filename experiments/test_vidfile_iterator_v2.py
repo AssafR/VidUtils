@@ -1,15 +1,15 @@
 import sys
-from vidfile_iterator import (
+from vidutils.core.vidfile_iterator import (
     stream_frames_from_packet, 
     decode_packet_to_frames, flush_decoder, 
     get_packet_iterator_from_file, iterate_frames_from_packet_stream, 
     get_frames_from_iterator)
-from utils import get_frames_estimate, EtaTqdm
+from vidutils.core.utils import get_frames_estimate, EtaTqdm
 import av
 from tqdm import tqdm
 import numpy as np
 from datetime import timedelta
-from vidfile_iterator import get_frame_iterator_from_file
+from vidutils.core.vidfile_iterator import get_frame_iterator_from_file
 
 def test_modern_decoding():
     """Test the modern decoding approach in vidfile_iterator.py"""

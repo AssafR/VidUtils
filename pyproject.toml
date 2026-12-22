@@ -39,72 +39,23 @@ crop-plan = "vidutils.cli.crop_plan:main"
 vhs-ffmpeg-plan = "vidutils.cli.vhs_ffmpeg_plan:main"
 pal-cadence-probe = "vidutils.cli.pal_cadence_probe:main"
 interlacing-recommendation = "vidutils.cli.interlacing_recommendation:main"
-epguides = "vidutils.cli.epguides:main"
-episode-agent = "vidutils.cli.episode_agent:main"
-episode-planned-agent = "vidutils.cli.episode_planned_agent:main"
+epguides = "vidutils.cli.epguides:console_main"
+episode-agent = "vidutils.cli.episode_agent:console_main"
+episode-planned-agent = "vidutils.cli.episode_planned_agent:console_main"
 episode-mcp = "vidutils.cli.episode_mcp:main"
-episode-candidate-review = "vidutils.cli.episode_candidate_review:main"
-episode-investigation-story = "vidutils.cli.episode_investigation_story:main"
-episode-search-story = "vidutils.cli.episode_search_story:main"
-episode-lesson-simulator = "vidutils.cli.episode_lesson_simulator:main"
+episode-candidate-review = "vidutils.cli.episode_candidate_review:console_main"
+episode-investigation-story = "vidutils.cli.episode_investigation_story:console_main"
+episode-search-story = "vidutils.cli.episode_search_story:console_main"
+episode-lesson-simulator = "vidutils.cli.episode_lesson_simulator:console_main"
 
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
-[tool.setuptools]
-# Transitional layout: the CLI package is in src while existing implementations
-# remain at the root until the next migration phase.
-packages = ["vidutils", "vidutils.cli"]
-package-dir = { vidutils = "src/vidutils" }
-py-modules = [
-    "audio_bleed_diagnostic",
-    "audio_channel_analysis",
-    "crop_area_detection",
-    "crop_edge_measurement",
-    "crop_layout",
-    "crop_plan",
-    "crop_previews",
-    "crop_subtitles",
-    "crop_video",
-    "cut_video_blocks",
-    "deduplicate_references",
-    "display_utils",
-    "epguides",
-    "episode_agent",
-    "episode_candidate_review",
-    "episode_investigation_story",
-    "episode_lesson_simulator",
-    "episode_mcp",
-    "episode_planned_agent",
-    "episode_search_agent",
-    "episode_search_story",
-    "episode_title_finder",
-    "inspect_trim_boundary",
-    "interlacing_recommendation",
-    "investigate_mse",
-    "locate_breaks",
-    "locate_noise",
-    "logo_detection",
-    "ocr_diagnostics",
-    "pal_cadence_probe",
-    "path_utils",
-    "probe_video",
-    "rename_files",
-    "save_frame_from_file",
-    "search_episode_title",
-    "streaming_regime",
-    "summarize_cadence_trace",
-    "temporal_glyphs",
-    "trim_padding",
-    "utils",
-    "vhs_convert",
-    "vhs_ffmpeg_plan",
-    "vhs_review_app",
-    "video_probes",
-    "video_sampling",
-    "vidfile_iterator",
-]
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["vidutils", "vidutils.*"]
+namespaces = false
 
 [project.optional-dependencies]
 dev = [
@@ -147,5 +98,4 @@ url = "https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxrunti
 explicit = true
 
 [tool.pytest.ini_options]
-pythonpath = ["."]
 testpaths = ["tests"]

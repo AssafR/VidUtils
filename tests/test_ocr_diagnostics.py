@@ -1,7 +1,7 @@
 import numpy as np
 
-from ocr_diagnostics import bright_single_line, compare_ocr
-from episode_title_finder import TextLine
+from vidutils.episode.ocr_diagnostics import bright_single_line, compare_ocr
+from vidutils.episode.episode_title_finder import TextLine
 
 
 def test_ocr_comparison_changes_only_disconnected_specks_and_detection():
@@ -44,7 +44,7 @@ def test_bright_single_line_crops_and_restores_box():
 def test_bright_text_line_focus_excludes_distant_artifacts():
     import cv2
     import numpy as np
-    from ocr_diagnostics import bright_text_line_focus_crop
+    from vidutils.episode.ocr_diagnostics import bright_text_line_focus_crop
 
     image = np.zeros((120, 240, 3), dtype=np.uint8)
     cv2.rectangle(image, (3, 5), (8, 110), (255, 255, 255), -1)

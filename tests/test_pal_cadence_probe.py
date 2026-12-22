@@ -1,11 +1,11 @@
 import pytest
 from pathlib import Path
 
-from pal_cadence_probe import (
+from vidutils.vhs.pal_cadence_probe import (
     _window_starts, measure_field_window, measure_sampled_windows, sample_luma_windows,
     synthetic_frames, write_trace,
 )
-from summarize_cadence_trace import summarize
+from vidutils.vhs.summarize_cadence_trace import summarize
 
 
 def test_extra_windows_avoid_prior_windows():

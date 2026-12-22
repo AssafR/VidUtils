@@ -7,15 +7,15 @@ without re-encoding.
 ## `trim_padding.py`
 
 ```
-uv run trim_padding.py tests\data\trailing-keyframe-overlap.mkv --dry-run
-uv run trim_padding.py tests\data\trailing-keyframe-overlap.mkv -o tests\artifacts\sample.mkv --overwrite --dry-run
-uv run trim_padding.py tests\data\trailing-keyframe-overlap.mkv --threshold 0.1 --dry-run
-uv run trim_padding.py tests\data\trailing-keyframe-overlap.mkv --noise-entropy-threshold 4.5 --dry-run
-uv run trim_padding.py tests\data\trailing-keyframe-overlap.mkv --black-entropy-threshold 1.9 --dry-run
-uv run trim_padding.py tests\data\trailing-keyframe-overlap.mkv --black-brightness-threshold 5 --dry-run
-uv run trim_padding.py tests\data\trailing-keyframe-overlap.mkv --min-removable-streak-seconds 10 --dry-run
-uv run trim_padding.py tests\data\trailing-keyframe-overlap.mkv --ignore-last-seconds 10 --dry-run
-uv run trim_padding.py tests\data\trailing-keyframe-overlap.mkv --report-signal-types --dry-run
+uv run trim-padding tests\data\trailing-keyframe-overlap.mkv --dry-run
+uv run trim-padding tests\data\trailing-keyframe-overlap.mkv -o tests\artifacts\sample.mkv --overwrite --dry-run
+uv run trim-padding tests\data\trailing-keyframe-overlap.mkv --threshold 0.1 --dry-run
+uv run trim-padding tests\data\trailing-keyframe-overlap.mkv --noise-entropy-threshold 4.5 --dry-run
+uv run trim-padding tests\data\trailing-keyframe-overlap.mkv --black-entropy-threshold 1.9 --dry-run
+uv run trim-padding tests\data\trailing-keyframe-overlap.mkv --black-brightness-threshold 5 --dry-run
+uv run trim-padding tests\data\trailing-keyframe-overlap.mkv --min-removable-streak-seconds 10 --dry-run
+uv run trim-padding tests\data\trailing-keyframe-overlap.mkv --ignore-last-seconds 10 --dry-run
+uv run trim-padding tests\data\trailing-keyframe-overlap.mkv --report-signal-types --dry-run
 ```
 
 These examples use tracked test media, so they can be run from the repository
@@ -124,7 +124,7 @@ where a full confirmation window fits. To see this stage on a tracked sample,
 run:
 
 ```
-uv run trim_padding.py tests\data\blue-black-opening-content-streak.mkv --dry-run
+uv run trim-padding tests\data\blue-black-opening-content-streak.mkv --dry-run
 ```
 
 #### Ending trim
@@ -163,7 +163,7 @@ The behavior is covered by the `data/sttng-angelone-noise-tail.mkv` regression
 clip, extracted from around 02:46:00 of a three-hour recording:
 
 ```
-uv run trim_padding.py data\sttng-angelone-noise-tail.mkv --dry-run
+uv run trim-padding data\sttng-angelone-noise-tail.mkv --dry-run
 ```
 
 The clip's removable tail begins at approximately 01:57 in the extracted
@@ -177,7 +177,7 @@ The option moves the upper bound of the trailing search earlier by the given
 number of seconds. For example:
 
 ```
-uv run trim_padding.py input.mkv --ignore-last-seconds 10 --dry-run
+uv run trim-padding input.mkv --ignore-last-seconds 10 --dry-run
 ```
 
 This can find and remove a long blue/static interval that ends shortly before
@@ -242,8 +242,8 @@ structural-correlation check rejects unrelated frames. Use
 `--no-bounded-normalize-luminance` to restore raw MSE matching.
 
 ```
-uv run locate_breaks.py input.mkv --reference logo.png --skip-ahead 25:30
-uv run locate_breaks.py input.mkv --reference logo.png --reference slate.png --skip-ahead 25:30 --max-matches 2
+uv run locate-breaks input.mkv --reference logo.png --skip-ahead 25:30
+uv run locate-breaks input.mkv --reference logo.png --reference slate.png --skip-ahead 25:30 --max-matches 2
 ```
 
 `--skip-ahead` accepts seconds, `MM:SS`, or `HH:MM:SS`; the next search starts
@@ -271,7 +271,7 @@ The only static-classifier setting currently exposed by `trim_padding.py` is
    `save_frame_from_file.py`. For a quick, copy-pasteable sample measurement:
 
    ```
-   uv run python -c "import av,sys; from save_frame_from_file import calculate_local_entropy; c=av.open(sys.argv[1]); f=next(c.decode(video=0)); print('first-frame local entropy:', calculate_local_entropy(f.to_ndarray(format='bgr24')))" tests\data\low-entropy-black-ending.mkv
+   uv run python -c "import av,sys; from vidutils.trimming.save_frame_from_file import calculate_local_entropy; c=av.open(sys.argv[1]); f=next(c.decode(video=0)); print('first-frame local entropy:', calculate_local_entropy(f.to_ndarray(format='bgr24')))" tests\data\low-entropy-black-ending.mkv
    ```
 
 3. Choose a cutoff that separates those two sets with some margin. If the
@@ -282,7 +282,7 @@ The only static-classifier setting currently exposed by `trim_padding.py` is
    running a cut:
 
 ```
-uv run trim_padding.py tests\data\low-entropy-black-ending.mkv --noise-entropy-threshold 5.5 --dry-run
+uv run trim-padding tests\data\low-entropy-black-ending.mkv --noise-entropy-threshold 5.5 --dry-run
 ```
 
 #### Other metrics and possible variants
@@ -305,7 +305,7 @@ upward jump-ratio crossings. They are not currently used by this script as a
 per-frame static classifier. To run the exploratory scan on tracked media, use:
 
 ```
-uv run locate_noise.py tests\data\blue-black-opening-content-streak.mkv
+uv run src/utils/locate_noise.py tests\data\blue-black-opening-content-streak.mkv
 ```
 
 The scan displays a frame window on a desktop. The underlying regime-break
@@ -362,12 +362,12 @@ The following commands preview tracked regression inputs without writing
 outputs:
 
 ```
-uv run trim_padding.py tests\data\dark-transition-boundary.mkv --dry-run
-uv run trim_padding.py tests\data\low-entropy-black-ending.mkv --dry-run
-uv run trim_padding.py tests\data\leading-black-outlier.mkv --dry-run --min-removable-streak-seconds 8
-uv run trim_padding.py tests\data\blue-black-opening-content-streak.mkv --dry-run
-uv run trim_padding.py tests\data\trailing-keyframe-overlap.mkv --dry-run
-uv run trim_padding.py data\sttng-angelone-noise-tail.mkv --dry-run
+uv run trim-padding tests\data\dark-transition-boundary.mkv --dry-run
+uv run trim-padding tests\data\low-entropy-black-ending.mkv --dry-run
+uv run trim-padding tests\data\leading-black-outlier.mkv --dry-run --min-removable-streak-seconds 8
+uv run trim-padding tests\data\blue-black-opening-content-streak.mkv --dry-run
+uv run trim-padding tests\data\trailing-keyframe-overlap.mkv --dry-run
+uv run trim-padding data\sttng-angelone-noise-tail.mkv --dry-run
 ```
 
 The tracked `tests/data/dark-transition-boundary.mkv` regression clip is a
@@ -422,8 +422,8 @@ outputs and inspect them:
 ```
 New-Item -ItemType Directory -Force tests\artifacts | Out-Null
 Copy-Item -Force tests\data\trailing-keyframe-overlap.mkv tests\artifacts\trailing-keyframe-overlap.mkv
-uv run trim_padding.py tests\artifacts\trailing-keyframe-overlap.mkv --overwrite
-uv run inspect_trim_boundary.py tests\artifacts\trailing-keyframe-overlap.mkv
+uv run trim-padding tests\artifacts\trailing-keyframe-overlap.mkv --overwrite
+uv run inspect-trim-boundary tests\artifacts\trailing-keyframe-overlap.mkv
 ```
 
 The inspector reruns the detector by default and reads the matching
@@ -432,7 +432,7 @@ non-default outputs, supply the source-stream cut time and paths. For the
 fixture above:
 
 ```
-uv run inspect_trim_boundary.py tests\artifacts\trailing-keyframe-overlap.mkv --cut-time 9.000 --kept-output tests\artifacts\trailing-keyframe-overlap_trimmed.mkv --end-clip tests\artifacts\trailing-keyframe-overlap_end.mkv
+uv run inspect-trim-boundary tests\artifacts\trailing-keyframe-overlap.mkv --cut-time 9.000 --kept-output tests\artifacts\trailing-keyframe-overlap_trimmed.mkv --end-clip tests\artifacts\trailing-keyframe-overlap_end.mkv
 ```
 
 Use `--window-seconds` to control how far on either side of the boundary to

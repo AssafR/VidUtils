@@ -3,7 +3,7 @@ from pathlib import Path
 
 import numpy as np
 
-import investigate_mse
+import vidutils.breaks.investigate_mse as investigate_mse
 
 
 def test_shifted_mse_returns_best_offset() -> None:

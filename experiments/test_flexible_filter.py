@@ -4,7 +4,7 @@ Test script to verify filter_stream_preserve_consecutivity works with both
 single iterators and iterator of iterators.
 """
 
-from vidfile_iterator import filter_stream_preserve_consecutivity, packet_data_type
+from vidutils.core.vidfile_iterator import filter_stream_preserve_consecutivity, packet_data_type
 from typing import Iterator, List
 
 def create_test_packet_stream() -> Iterator[packet_data_type]:

@@ -18,16 +18,16 @@ pytest.importorskip("mcp")
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from episode_agent import Trace
-import episode_mcp
-import episode_planned_agent
-import episode_search_agent
-from episode_candidate_review import choose_evidence, validate_review_selection
-from episode_lesson_simulator import BOTTOM, call_lesson_tool, make_lesson_server
-from episode_investigation_story import read_events
+from vidutils.episode.episode_agent import Trace
+import vidutils.episode.episode_mcp as episode_mcp
+import vidutils.episode.episode_planned_agent as episode_planned_agent
+import vidutils.episode.episode_search_agent as episode_search_agent
+from vidutils.episode.episode_candidate_review import choose_evidence, validate_review_selection
+from vidutils.episode.episode_lesson_simulator import BOTTOM, call_lesson_tool, make_lesson_server
+from vidutils.episode.episode_investigation_story import read_events
 
 
-SIMULATOR = Path(__file__).resolve().parents[1] / "episode_lesson_simulator.py"
+SIMULATOR = "vidutils.cli.episode_lesson_simulator"
 TITLE = "הדרך הביתה חלק א"
 SETTINGS = SimpleNamespace(model="lesson-model", url="unused", instructions="Find the Hebrew episode title near a fade.")
 FADE_PLAN = {"start": 0, "end": 480, "region": [0, 0, 1, 1]}
@@ -81,7 +81,7 @@ def test_lesson_01_discover_a_tool_and_read_an_observation():
     """A client discovers a schema, calls a simulated server, and receives evidence."""
     async def example():
         async with stdio_client(StdioServerParameters(command=sys.executable,
-                args=[str(SIMULATOR), "--scenario", "direct", "--stdio"])) as streams:
+                args=["-m", SIMULATOR, "--scenario", "direct", "--stdio"])) as streams:
             async with ClientSession(*streams) as client:
                 await client.initialize()
                 tools = (await client.list_tools()).tools

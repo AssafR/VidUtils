@@ -8,13 +8,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from save_frame_from_file import (
+from vidutils.trimming.save_frame_from_file import (
     FRAME_METRICS_COMBINED_LOCAL_WEIGHT,
     FRAME_METRICS_COMBINED_TEMPORAL_WEIGHT,
     compute_frame_metrics_row,
     iter_frame_metrics_rows,
 )
-from streaming_regime import (
+from vidutils.trimming.streaming_regime import (
     notebook_aligned_jump_ratio_processor,
     run_processor_on_indexed_stream,
 )
@@ -66,12 +66,12 @@ def test_iter_frame_metrics_rows_matches_sequential_compute() -> None:
 
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-_CSV_PATH = _REPO_ROOT / "frame_metrics.csv"
+_CSV_PATH = _REPO_ROOT / "data" / "samples" / "frame_metrics.csv"
 
 
 @pytest.mark.skipif(
     not _CSV_PATH.is_file(),
-    reason="frame_metrics.csv not present in repo root",
+    reason="saved frame metrics sample not present",
 )
 def test_streaming_jump_ratio_matches_pandas_on_saved_csv() -> None:
     """End-to-end: CSV ``laplacian_variance`` column vs same pipeline in streaming form."""

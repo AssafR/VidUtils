@@ -2,7 +2,7 @@
 
 import pytest
 
-import epguides
+import vidutils.episode.epguides as epguides
 
 
 PAGE = """<table>

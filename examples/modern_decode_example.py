@@ -1,5 +1,5 @@
 import sys
-from vidfile_iterator import FileFrameIterator
+from vidutils.core.vidfile_iterator import FileFrameIterator
 import av
 import av.container, av.packet, av.stream
 

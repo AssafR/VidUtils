@@ -15,8 +15,8 @@ CASES = sorted(Path(__file__).with_name("episode_cases").glob("*.json"))
 
 def title_times(entries, expected_by_language, *, independent_only=False, minimum_similarity=None):
     """Collect actual OCR timestamps per language, never the model's claimed times."""
-    from episode_investigation_story import tool_result
-    from episode_title_finder import normalize_title
+    from vidutils.episode.episode_investigation_story import tool_result
+    from vidutils.episode.episode_title_finder import normalize_title
 
     times = {language: set() for language in expected_by_language}
     normalized = {language: normalize_title(text) for language, text in expected_by_language.items()}
@@ -46,7 +46,7 @@ def common_title_times(times):
 
 
 def landmark_times(entries, reference):
-    from episode_investigation_story import tool_result
+    from vidutils.episode.episode_investigation_story import tool_result
 
     matches = set()
     for event in entries:
@@ -85,16 +85,16 @@ async def verify_title(case, video, seconds, log):
     """Independently recheck the actual candidate timestamp through MCP."""
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
-    from episode_agent import Trace
-    from episode_investigation_story import write_story
+    from vidutils.episode.episode_agent import Trace
+    from vidutils.episode.episode_investigation_story import write_story
 
-    server = Path(__file__).resolve().parents[1] / "episode_mcp.py"
+    server = "vidutils.cli.episode_mcp"
     verification = case["verification"]
     start, end = verification["search_window"]
     radius = verification["radius"]
     regions = verification.get("regions", [verification])
     parameters = StdioServerParameters(command=sys.executable, args=[
-        str(server), "--video", str(Path(video).resolve()), "--guide", case["guide"],
+        "-m", server, "--video", str(Path(video).resolve()), "--guide", case["guide"],
         "--season", str(case["season"]), "--extractor", str(Path(os.getenv("VIDUTILS_OCR_EXTRACTOR", "../video-subtitle-extractor")).resolve()),
         "--evidence-dir", str(log.parent / "verification-evidence"),
     ])
@@ -132,12 +132,12 @@ def test_real_episode_investigation(case_path, capfd):
     expected = case["expected"]
     verification_settings = case["verification"]
 
-    from episode_investigation_story import read_events, tool_result
+    from vidutils.episode.episode_investigation_story import read_events, tool_result
 
     if existing_trace:
         log = Path(existing_trace)
     else:
-        from episode_agent import main
+        from vidutils.cli.episode_agent import main
 
         assert Path(video).is_file(), f"Recording unavailable: {video}"
         arguments = ["--video", video, "--guide", case["guide"], "--season", str(case["season"]),
@@ -190,7 +190,7 @@ def test_real_episode_investigation(case_path, capfd):
     if expected_by_language is None:
         expected_by_language = {verification_settings["language"]: expected["ocr_text"]}
     if expected.get("require_title_in_answer"):
-        from episode_title_finder import normalize_title
+        from vidutils.episode.episode_title_finder import normalize_title
 
         normalized_answer = normalize_title(final)
         assert all(normalize_title(text) in normalized_answer for text in expected_by_language.values()), \

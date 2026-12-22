@@ -1,6 +1,6 @@
 import sys
 import av
-from vidfile_iterator import FileFrameIterator
+from vidutils.core.vidfile_iterator import FileFrameIterator
 
 def check_codec_context_methods():
     """Check what methods are available on the codec context"""

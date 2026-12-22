@@ -5,7 +5,7 @@ This script shows how the new streaming functions work without requiring a video
 """
 
 import sys
-from vidfile_iterator import group_packets_by_pts_and_decode_streaming, decode_group_by_pts_range
+from vidutils.core.vidfile_iterator import group_packets_by_pts_and_decode_streaming, decode_group_by_pts_range
 from typing import Iterator, Tuple
 import av
 from fractions import Fraction

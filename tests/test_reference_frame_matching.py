@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from vidutils.cli import trim_padding as trim_padding_cli
+
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,11 +11,11 @@ import pytest
 from PIL import Image
 from tqdm import tqdm
 
-import save_frame_from_file
-import trim_padding
-import vidfile_iterator
-from inspect_trim_boundary import compare_boundary_frames
-from trim_padding import (
+import vidutils.trimming.save_frame_from_file as save_frame_from_file
+import vidutils.trimming.trim_padding as trim_padding
+import vidutils.core.vidfile_iterator as vidfile_iterator
+from vidutils.trimming.inspect_trim_boundary import compare_boundary_frames
+from vidutils.trimming.trim_padding import (
     DEFAULT_BLACK_ENTROPY_THRESHOLD,
     DEFAULT_BLACK_BRIGHTNESS_THRESHOLD,
     DEFAULT_BLUE_THRESHOLD,
@@ -32,13 +34,13 @@ from trim_padding import (
     is_dark_noisy_frame,
     scan_signal_types,
 )
-from save_frame_from_file import (
+from vidutils.trimming.save_frame_from_file import (
     calculate_blue_screen_distance,
     find_first_dissimilar_frame,
     find_last_dissimilar_frame,
     find_last_dissimilar_frame_time,
 )
-from vidfile_iterator import get_frame_iterator_from_file
+from vidutils.core.vidfile_iterator import get_frame_iterator_from_file
 
 BLUE_VIDEO_PATH = Path(__file__).with_name("vid_with_blue_HD.mp4")
 BLUE_DISTANCE_THRESHOLD = 0.6
@@ -500,7 +502,7 @@ def test_main_skips_full_signal_classification_by_default(
     monkeypatch.setattr(trim_padding, "describe_removed_areas", lambda *args: "No removable areas")
     monkeypatch.setattr(trim_padding, "build_ffmpeg_command", lambda *args: ["ffmpeg"])
 
-    assert trim_padding.main([str(video), "--dry-run"]) == 0
+    assert trim_padding_cli.main([str(video), "--dry-run"]) == 0
 
 
 def test_ffmpeg_commands_keep_stats_at_warning_log_level() -> None:
@@ -564,7 +566,7 @@ def test_short_leading_edge_is_removed_only_when_blue_is_confirmed(
         lambda *_: nullcontext(SimpleNamespace(duration=10 * av.time_base)),
     )
 
-    assert trim_padding.main([str(video), "--dry-run"]) == 0
+    assert trim_padding_cli.main([str(video), "--dry-run"]) == 0
     assert blue_only_checks == [True]
     assert f"* Keep range: {expected_keep_start:.3f}s" in capsys.readouterr().out
 
@@ -988,7 +990,7 @@ def test_trim_report_is_repeated_after_ffmpeg(tmp_path, monkeypatch, capsys) -> 
     )
     monkeypatch.setattr(trim_padding, "video_pts_span", lambda *_: (0.0, 9.5))
 
-    assert trim_padding.main(
+    assert trim_padding_cli.main(
         [
             str(video),
             "--min-removable-streak-seconds",
@@ -1033,7 +1035,7 @@ def test_ignore_last_seconds_is_passed_to_content_search(
         lambda *_: nullcontext(SimpleNamespace(duration=10 * av.time_base)),
     )
 
-    assert trim_padding.main(
+    assert trim_padding_cli.main(
         [str(video), "--ignore-last-seconds", "7", "--dry-run"]
     ) == 0
     capsys.readouterr()

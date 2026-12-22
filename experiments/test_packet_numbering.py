@@ -4,7 +4,7 @@ Test script to verify that packet numbers are preserved correctly
 through the filter_stream_preserve_consecutivity function.
 """
 
-from vidfile_iterator import FileFrameIterator, filter_stream_preserve_consecutivity, filter_small_packets
+from vidutils.core.vidfile_iterator import FileFrameIterator, filter_stream_preserve_consecutivity, filter_small_packets
 import sys
 
 def test_packet_numbering_preservation(filename: str):

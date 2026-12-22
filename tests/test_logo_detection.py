@@ -2,9 +2,9 @@ from pathlib import Path
 
 import numpy as np
 
-from crop_area_detection import CropDetector, resolve_crop
-from crop_video import SampledFrame, analyze_video_frames
-from logo_detection import LogoDetector, LogoMark, build_logo_mask
+from vidutils.crop.crop_area_detection import CropDetector, resolve_crop
+from vidutils.crop.crop_video import SampledFrame, analyze_video_frames
+from vidutils.crop.logo_detection import LogoDetector, LogoMark, build_logo_mask
 
 
 def _scenes(*, logo_over_picture=False, subtitle=False):

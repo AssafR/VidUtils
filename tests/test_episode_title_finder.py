@@ -7,14 +7,14 @@ import av
 import cv2
 import numpy as np
 import pytest
-import episode_title_finder
+import vidutils.episode.episode_title_finder as episode_title_finder
 
-from episode_search_story import render_story
-from investigate_mse import collect_samples
-from episode_title_finder import (
+from vidutils.episode.episode_search_story import render_story
+from vidutils.breaks.investigate_mse import collect_samples
+from vidutils.episode.episode_title_finder import (
     Alias, Episode, Observation, Region, TextLine, find_episode_title, rank_episodes, save_evidence, scan_text,
 )
-from video_sampling import VideoSample
+from vidutils.core.video_sampling import VideoSample
 
 
 CATALOG = {"S01E01": "FIRST LIGHT", "S01E02": "SECOND WIND"}

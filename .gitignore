@@ -206,4 +206,5 @@ data/Buffy  VHS tilt band example 2.mkv
 # Generated Episode Finder investigations
 /investigations/
 /data/epguides-cache/
-/data/
+/data/*
+!/data/samples/

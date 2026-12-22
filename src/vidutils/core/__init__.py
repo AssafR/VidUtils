@@ -1,0 +1,1 @@
+"""VidUtils core functionality."""

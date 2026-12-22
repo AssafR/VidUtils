@@ -2,9 +2,9 @@
 
 ## Desktop review tool
 
-Run `uv run vhs_review_app.py` from the repository root. The project's
+Run `uv run vhs-review` from the repository root. The project's
 interpreter needs Tkinter. Select a capture or paste its local path and choose **Analyze**.
-You can also prefill the source box with `uv run vhs_review_app.py "capture.mkv"`.
+You can also prefill the source box with `uv run vhs-review "capture.mkv"`.
 The app samples crop and cadence evidence and shows three tabs:
 
 - **Crop & tilt** shows measured edge insets, observed ranges, field depths
@@ -79,7 +79,7 @@ The audio report shows the dominance count when this fallback determines
 the result.
 
 For suspected muffled copies, run
-`uv run audio_bleed_diagnostic.py "capture.mkv" --dominant right`.
+`uv run audio-bleed-diagnostic "capture.mkv" --dominant right`.
 It seeks to up to 16 deterministic windows, aligns left and right, and
 fits a gain-only model and a constrained mixture of low-pass filters on
 alternating windows. Residuals are reported on the held-out windows as a
@@ -125,7 +125,7 @@ The command explanation reports the decision and the audible-window count.
 Use the desktop app's defaults without opening its window:
 
 ```powershell
-uv run vhs_review_app.py --non-interactive "E:\Episodes\Buffy\Buffy*.mkv" --mod 8 --snap-size
+uv run vhs-review --non-interactive "E:\Episodes\Buffy\Buffy*.mkv" --mod 8 --snap-size
 ```
 
 This prints a plan per matched file. Add `--encode` to run FFmpeg for
@@ -138,10 +138,10 @@ together. The desktop defaults are MKV, H.265 and CQ 26. Use `--mkv` or
 `--mp4`, `--265` or `--264`, `--cuda-cleanup` or `--no-cuda-cleanup`,
 and `--snap-size` or `--no-snap-size` for the checkboxes. Set `--cq`,
 `--mod`, `--aspect`, or `--treatment` to override the corresponding
-dropdown. Run `uv run vhs_review_app.py --non-interactive --help` for
+dropdown. Run `uv run vhs-review --non-interactive --help` for
 all options.
 
-`uv run vhs_convert.py "capture.mkv" --mkv --265` analyzes the source,
+`uv run vhs-convert "capture.mkv" --mkv --265` analyzes the source,
 prints the crop and cadence evidence, explains the delivery plan, prints the
 FFmpeg command, and executes it. It uses the same analysis and delivery
 planner as the desktop app. Add `--dry-run` to review the plan first.
@@ -156,9 +156,9 @@ customer preset.
 ### Shared frame analysis and corner logos
 
 ```python
-from crop_area_detection import CropDetector, resolve_crop
-from crop_video import analyze_video_frames
-from logo_detection import LogoDetector
+from vidutils.crop.crop_area_detection import CropDetector, resolve_crop
+from vidutils.crop.crop_video import analyze_video_frames
+from vidutils.crop.logo_detection import LogoDetector
 
 batch = analyze_video_frames("capture.mkv", {
     "crop": CropDetector(),
@@ -242,7 +242,7 @@ Existing imports from `crop_area_detection` continue to work.
 
 ## Plan a crop for FFmpeg
 
-Run `uv run crop_plan.py "capture.mkv"` to print the raw detector crop, the
+Run `uv run crop-plan "capture.mkv"` to print the raw detector crop, the
 aligned crop, and a ready-to-copy FFmpeg crop filter. The default is mod 2
 dimensions and even origins for direct cropping in 4:2:0. Use `--mod 8` or
 `--mod 16` to prefer stricter dimension alignment. The planner falls back to
@@ -260,7 +260,7 @@ pixel format and field layout at the point where the crop runs.
 
 ### Combine crop and cadence parameters
 
-Run `uv run vhs_ffmpeg_plan.py "capture.mkv"` to sample cadence directly.
+Run `uv run vhs-ffmpeg-plan "capture.mkv"` to sample cadence directly.
 The default is 12 consecutive windows of 51 frames each, in addition to
 the crop sampler's 100 isolated frames. Configure cadence with
 `--cadence-windows` and `--cadence-window-frames`. Supply
@@ -300,10 +300,10 @@ remain separate. When copying the generated `-vf` into that script, review
 the fixed 4:3 aspect override and the fixed 50p output suffix separately.
 
 ```python
-from crop_area_detection import analyze_crop_frames
-from crop_edge_measurement import measure_frame_edges
-from crop_previews import shade_crop
-from crop_video import analyze_crop_video, stratified_frame_indices
+from vidutils.crop.crop_area_detection import analyze_crop_frames
+from vidutils.crop.crop_edge_measurement import measure_frame_edges
+from vidutils.crop.crop_previews import shade_crop
+from vidutils.crop.crop_video import analyze_crop_video, stratified_frame_indices
 
 indices = stratified_frame_indices(total=10_000, count=100, seed=0)
 result = analyze_crop_video("capture.mkv", sample_count=100, seed=0)

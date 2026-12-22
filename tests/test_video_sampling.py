@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from video_sampling import read_video_window
+from vidutils.core.video_sampling import read_video_window
 
 
 def test_seek_retries_incomplete_window_and_keeps_target_timestamp():

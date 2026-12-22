@@ -1,7 +1,7 @@
 import pytest
 
-from interlacing_recommendation import recommend_interlacing
-from pal_cadence_probe import measure_field_window, synthetic_frames
+from vidutils.vhs.interlacing_recommendation import recommend_interlacing
+from vidutils.vhs.pal_cadence_probe import measure_field_window, synthetic_frames
 
 
 @pytest.mark.parametrize(("pattern", "bottom_first", "expected"), [

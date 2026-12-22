@@ -3,8 +3,8 @@ from dataclasses import replace
 
 import pytest
 
-from crop_area_detection import CropAnalysis, EdgeAnalysis
-from crop_plan import CropInsets, format_crop_plan, plan_crop
+from vidutils.crop.crop_area_detection import CropAnalysis, EdgeAnalysis
+from vidutils.crop.crop_plan import CropInsets, format_crop_plan, plan_crop
 
 
 def analysis():
