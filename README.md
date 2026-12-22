@@ -1,10 +1,35 @@
 # VidUtils
 Experiments with video processing.
 
-For reference-image break detection, see [the break detection guide](CUT_BREAKS.MD).
+For reference-image break detection, see [the break detection guide](docs/CUT_BREAKS.MD).
 `locate_breaks.py` uses the decoded Y (luma) plane for grayscale matching
 when supported. Use `--use-bgr` for BGR-derived grayscale with a converter
 reused across frames.
+
+## Running utilities
+
+Install the project environment with `uv sync --inexact`, then run a named command:
+
+```powershell
+uv run trim-padding input.mkv --dry-run
+uv run locate-breaks --help
+```
+
+From another directory, specify the project path:
+
+```powershell
+uv run --project C:\Users\Assaf\program\VidUtils trim-padding input.mkv --dry-run
+```
+
+For episode-agent and OCR utilities, install the relevant extras with
+`uv sync --inexact --extra agent --extra ocr`.
+
+The registered commands are listed in `[project.scripts]` in
+[`pyproject.toml`](pyproject.toml). Existing root Python scripts remain usable
+while their implementations are migrated into the package. For example and
+experiment scripts, run `uv run examples/modern_decode_example.py input.mkv` or
+`uv run experiments/test_file.py input.mkv` from the project directory.
+Notebooks are in `notebooks/` and automated tests are in `tests/`.
 
 ## Renumber files
 
@@ -12,8 +37,8 @@ Use a quoted wildcard to renumber the trailing underscore-separated two-digit
 numbers in filenames, sorting by their numeric sequence:
 
 ```powershell
-uv run rename_files.py --files "Cassette China Beach Ep 25-32_*.mkv" --start_from_1 --dry-run
-uv run rename_files.py --files "Cassette China Beach Ep 25-32_*.mkv" --start_from_1
+uv run rename-files --files "Cassette China Beach Ep 25-32_*.mkv" --start_from_1 --dry-run
+uv run rename-files --files "Cassette China Beach Ep 25-32_*.mkv" --start_from_1
 ```
 
 For example, `_00`, `_01_00`, `_01_01`, and `_02` become `_01`, `_02`,

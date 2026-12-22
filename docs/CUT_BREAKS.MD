@@ -250,10 +250,10 @@ metric, or timestamp formatter.
 
 | Existing code reused | Responsibility in `locate_breaks.py` |
 |---|---|
-| [`save_frame_from_file.py`](./save_frame_from_file.py): `_load_reference_bgr` | Loads each reference once into the BGR representation expected by the existing matcher. |
-| [`utils.py`](./utils.py): `calculate_mse_between_frames` | Performs the established grayscale, center-cropped, resized MSE comparison. |
-| [`utils.py`](./utils.py): `EtaTqdm` | Supplies the project's shared progress-bar behavior, including ETA postfixes for both iterator-driven and manually updated scans. |
-| [`trim_padding.py`](./trim_padding.py): `format_hms` | Formats stream-relative seconds for readable output. |
+| [`save_frame_from_file.py`](../save_frame_from_file.py): `_load_reference_bgr` | Loads each reference once into the BGR representation expected by the existing matcher. |
+| [`utils.py`](../utils.py): `calculate_mse_between_frames` | Performs the established grayscale, center-cropped, resized MSE comparison. |
+| [`utils.py`](../utils.py): `EtaTqdm` | Supplies the project's shared progress-bar behavior, including ETA postfixes for both iterator-driven and manually updated scans. |
+| [`trim_padding.py`](../trim_padding.py): `format_hms` | Formats stream-relative seconds for readable output. |
 | PyAV, already used by the video-processing code | Opens the first video stream, provides frame PTS and time base, decodes frames, and seeks to keyframes after matches. |
 
 The feature-specific code is limited to scheduling comparisons, applying the
@@ -495,7 +495,7 @@ reported timestamps.
   interval, invalid MSE threshold, or non-positive match limit is rejected.
 
 The focused tests for duration parsing, skip behavior, and input validation are
-in [`tests/test_locate_breaks.py`](./tests/test_locate_breaks.py).
+in [`tests/test_locate_breaks.py`](../tests/test_locate_breaks.py).
 
 ## MSE investigation and calibration data
 

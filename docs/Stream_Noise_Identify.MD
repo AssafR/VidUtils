@@ -1,6 +1,6 @@
 # Stream noise identification
 
-This document describes how **per-frame image metrics**, **streaming jump-ratio analysis**, and **regime-break detection** fit together in VidUtils. The goal is to spot when video content transitions from stable "order" toward chaotic noise (e.g. black frames, decoder garbage) **without writing a CSV**, while staying aligned with the same definitions used when a CSV **is** produced (`save_frame_from_file.py`) and analyzed (`analyze_stats.ipynb`).
+This document describes how **per-frame image metrics**, **streaming jump-ratio analysis**, and **regime-break detection** fit together in VidUtils. The goal is to spot when video content transitions from stable "order" toward chaotic noise (e.g. black frames, decoder garbage) **without writing a CSV**, while staying aligned with the same definitions used when a CSV **is** produced (`save_frame_from_file.py`) and analyzed (`notebooks/analyze_stats.ipynb`).
 
 ---
 
@@ -127,7 +127,7 @@ O(1) approximate exponentially weighted standard deviation: separate EWM on \(x\
 ### 4.5 `RollingTopHalfMean(window, min_periods=None)`
 
 - Stores the last **`window`** values (ring buffer).
-- When `len(buffer) >= min_periods` (default `window`), returns the mean of the **largest \(\lceil n/2 \rceil\)** values in the buffer (same rule as in `analyze_stats.ipynb` for the rolling "top 50%" mean).
+- When `len(buffer) >= min_periods` (default `window`), returns the mean of the **largest \(\lceil n/2 \rceil\)** values in the buffer (same rule as in `notebooks/analyze_stats.ipynb` for the rolling "top 50%" mean).
 - **Memory:** \(\Theta(\text{window})\); **exact** top-half mean (no sketch).
 
 ### 4.6 `StreamingJumpRatioProcessor`
@@ -179,7 +179,7 @@ Frozen dataclass: **`index`**, **`x`** (raw scalar from the step), **`value`** (
 
 ---
 
-## 6. Alignment with `analyze_stats.ipynb`
+## 6. Alignment with `notebooks/analyze_stats.ipynb`
 
 The notebook typically:
 
@@ -283,7 +283,7 @@ for row in iter_frame_metrics_rows(get_image_iterator_from_file("clip.mp4"), fps
 | `save_frame_from_file.py` | Metric definitions, CSV logging, **`compute_frame_metrics_row`**, **`iter_frame_metrics_rows`**, **`find_last_proper_video_frame`**. |
 | `streaming_regime.py` | Online statistics, jump-ratio processor, regime-break detector, run helpers. |
 | `utils.py` | **`_compute_entropy`** and other shared image helpers. |
-| `analyze_stats.ipynb` | Exploratory analysis of CSV columns; should stay consistent with §6 when comparing numbers. |
+| `notebooks/analyze_stats.ipynb` | Exploratory analysis of CSV columns; should stay consistent with §6 when comparing numbers. |
 | `tests/test_streaming_regime.py` | Tests for `streaming_regime`. |
 | `tests/test_frame_metrics_pipeline.py` | Tests for frame metrics + CSV alignment. |
 | `Stream_Noise_Identify.MD` | This document. |
@@ -292,4 +292,4 @@ for row in iter_frame_metrics_rows(get_image_iterator_from_file("clip.mp4"), fps
 
 ## 12. Document location
 
-This file is **`Stream_Noise_Identify.MD`** in the VidUtils repository root.
+This file is **`Stream_Noise_Identify.MD`** in the VidUtils `docs/` directory.

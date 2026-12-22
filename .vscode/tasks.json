@@ -4,9 +4,10 @@
         {
             "label": "Run test_file.py",
             "type": "shell",
-            "command": "python",
+            "command": "uv",
             "args": [
-                "${workspaceFolder}/test_file.py",
+                "run",
+                "${workspaceFolder}/experiments/test_file.py",
                 "E:\\Sample_Video_Static.mkv"
             ],
             "group": {
@@ -26,9 +27,10 @@
         {
             "label": "Run test_file.py (sample video)",
             "type": "shell",
-            "command": "python",
+            "command": "uv",
             "args": [
-                "${workspaceFolder}/test_file.py",
+                "run",
+                "${workspaceFolder}/experiments/test_file.py",
                 "E:\\Sample_Video_Static.mkv"
             ],
             "group": "build",
@@ -41,13 +43,14 @@
                 "clear": false
             },
             "problemMatcher": []
-        }
+        },
         {
             "label": "Run explore_packet_fields.py (sample video)",
             "type": "shell",
-            "command": "python",
+            "command": "uv",
             "args": [
-                "${workspaceFolder}/explore_packet_fields.py",
+                "run",
+                "${workspaceFolder}/experiments/explore_packet_fields.py",
                 "E:\\Sample_Video_Static.mkv"
             ],
             "group": "build",
