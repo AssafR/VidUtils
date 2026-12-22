@@ -286,10 +286,10 @@ for row in iter_frame_metrics_rows(get_image_iterator_from_file("clip.mp4"), fps
 | `notebooks/analyze_stats.ipynb` | Exploratory analysis of CSV columns; should stay consistent with §6 when comparing numbers. |
 | `tests/test_streaming_regime.py` | Tests for `streaming_regime`. |
 | `tests/test_frame_metrics_pipeline.py` | Tests for frame metrics + CSV alignment. |
-| `Stream_Noise_Identify.MD` | This document. |
+| `stream-noise-identify.md` | This document. |
 
 ---
 
 ## 12. Document location
 
-This file is **`Stream_Noise_Identify.MD`** in the VidUtils `docs/` directory.
+This file is **`stream-noise-identify.md`** in the VidUtils `docs/` directory.

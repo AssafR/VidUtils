@@ -454,7 +454,7 @@ The images listed here are local file references and would need to be supplied t
 
 ## Source inventory
 
-Primary repository documentation: `docs/episode-title-finder.md`, `data/subtitle_locations.md`, `pyproject.toml`.
+Primary repository documentation: `docs/episode-title-finder.md`, `data/subtitle-locations.md`, `pyproject.toml`.
 
 Implementation: `episode_title_finder.py`, `search_episode_title.py`, `episode_agent.py`, `mcp/server.py`, `mcp/tools/episode.py`, `episode_planned_agent.py`, `episode_search_agent.py`, `episode_candidate_review.py`, `epguides.py`, `video_sampling.py`, `video_probes.py`, `locate_breaks.py`, `temporal_glyphs.py`, `ocr_diagnostics.py`, `episode_search_story.py`, `episode_investigation_story.py`.
 

@@ -71,7 +71,7 @@ time window and a normalized `x0,y0,x1,y1` patch. A landmark patch applies to
 both the reference and the video. Smaller patches can exclude subtitle
 bands from fade measurements or exclude the variable code on a closing slate.
 
-For the Buffy recording, set `$video` to the path in `data/subtitle_locations.md`.
+For the Buffy recording, set `$video` to the path in `data/subtitle-locations.md`.
 These examples show the sequence used in the first probe. Later windows were
 chosen from the observations of the previous steps.
 
@@ -348,7 +348,7 @@ tail search window reads a production code, `--allow-tail-ocr` permits the revie
 to consider that actual code. The closing landmark remains recorded as missing.
 
 For real local video and the existing OCR models, use the Jeremiah sample
-described in `data/subtitle_locations.md` (set `$video` to its path):
+described in `data/subtitle-locations.md` (set `$video` to its path):
 
 ```powershell
 uv run --extra agent --extra ocr episode-agent --video $video --guide data/jeremiah-season-1-titles.json --extractor ../video-subtitle-extractor --instructions "Look for the English title between 210 and 300 seconds, in the middle third of the screen. Verify it on multiple frames and match it against the episode list."
@@ -510,7 +510,7 @@ also be called independently.
 
 For the Jeremiah sample, the PowerShell command below uses the known search
 window and both location bands. Set `$video` to the path in
-`data/subtitle_locations.md`. The frame budget counts sampled frames. OCR
+`data/subtitle-locations.md`. The frame budget counts sampled frames. OCR
 calls are counted separately because one frame can invoke both engines.
 
 ```powershell

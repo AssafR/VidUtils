@@ -1,7 +1,7 @@
 # VidUtils
 Experiments with video processing.
 
-For reference-image break detection, see [the break detection guide](docs/CUT_BREAKS.MD).
+For reference-image break detection, see [the break detection guide](docs/cut-breaks.md).
 The `locate-breaks` command uses the decoded Y (luma) plane for grayscale matching
 when supported. Use `--use-bgr` for BGR-derived grayscale with a converter
 reused across frames.
@@ -53,6 +53,11 @@ metrics and reference-image samples are in `data/samples/`.
 
 Import processing functions from their qualified package modules. For example,
 `from vidutils.trimming.trim_padding import find_content_range`.
+
+## Documentation naming
+
+Use lowercase kebab-case with the `.md` extension for documentation files.
+Keep conventional names such as `README.md` and `CHANGELOG.md`.
 
 ## Renumber files
 

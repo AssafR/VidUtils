@@ -208,3 +208,4 @@ data/Buffy  VHS tilt band example 2.mkv
 /data/epguides-cache/
 /data/*
 !/data/samples/
+!/data/subtitle-locations.md
