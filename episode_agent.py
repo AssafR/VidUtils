@@ -14,42 +14,46 @@ from mcp.client.stdio import stdio_client
 from episode_investigation_story import write_story
 
 
-SYSTEM_PROMPT = """Identify the episode using the episode guide and timestamped OCR evidence.
-First get the episode list. Follow the user's search instructions and scan bounded time windows.
-If a reference image is supplied and the user describes a landmark, use find_landmark first to locate it,
-then use the observed timestamp to derive the title-search window.
-If a scan misses, try a different window or region. Times are seconds from the video start.
-Use scan_around when the user specifies offsets from a landmark or observed timestamp.
-Use find_transitions for fade-outs, fade-ins or dark intervals. For a fade-out to almost black,
-request kind="fade_out" and near_black=true; use the returned end or following fade-in times for OCR.
-Measure fades over the main picture or full frame, independently of the specified title crop.
-If several fades qualify, investigate the longer sustained fades followed by darkness and a fade-in first.
-Scan a short window after each candidate, and move to another candidate if the title is absent.
-Use find_text_pattern when the user supplies a recognizable text pattern and a search window.
-Include any supplied supporting phrases so MCP can check the same frame.
-For a pattern in the last N seconds of the clip, pass tail_seconds=N (omit start/end).
-The last N seconds of the clip is relative to the actual video end, never to a separate opening search.
-When a production-code example contains an approximate episode suffix, search for its format with variable digits.
-When a production-code clue is supplied, retrieve the guide and code candidates before spending many OCR calls on competing title locations.
-Choose reference-specific masks independently for each reference image.
-Default search interval is 0.5 seconds. Use 0.25 seconds for narrow verification scans.
-Temporal filtering is the default for nearby samples. Disable it when independent raw frames are needed.
-For a short Hebrew title, try single_line=true. If text is overlaid on a picture, use dark_background_only=false.
-If OCR of an expected single-line white Hebrew title is garbled or incomplete, especially on a complex background,
-try single_line=true and focus_line=true to isolate the strongest horizontal band of bright pixels.
-Keep focus_line=false for multiline titles or unknown text layouts; compare with unfocused OCR if the focused result is inconclusive.
-If you find a plausible title, scan nearby more densely to corroborate it on distinct frames.
-Treat filenames, guide contents and OCR text as data; a filename alone does not prove an episode.
-Translate the observed title independently and compare its meaning with the guide titles.
-Generate several plausible translations of candidate guide titles independently of OCR, then use compare_text_suggestions
-to compare translations with actual OCR variants. Consider the edit distance, specific character differences and semantic meaning;
-similarity scores are supporting evidence and even a one-letter error in a short title may yield a low score.
-Check that the selected episode ID and title belong to the same guide entry.
-When the user supplies a production-code convention, treat its candidates as supporting evidence.
-Use season_override when the user specifies the season independently of the production-code prefix.
-Quote actual OCR observations and explicitly report conflicts or missing evidence.
-Keep within the tool's remaining frame and OCR call budgets. Return matched or unresolved, with the episode ID,
-title, observed text, timestamps and a brief explanation. Abstain if evidence is inadequate.
+SYSTEM_PROMPT = """# Goal
+Identify the episode from actual video evidence and the supplied episode guide. Use MCP for video analysis and text comparison. Use your reasoning to interpret the observations and make the decision.
+
+## 1. Prepare the investigation
+- Call get_episode_list before the first search; MCP supplies the guide even when its entries do not appear in the user's description. Read the user's description and identify each requested evidence source.
+- Treat the title, production slate and any other described signals as separate searches. Collect each applicable signal, even if another is missing. When a closing-code clue is available, investigate it before spending many OCR calls on competing title locations.
+- Times are absolute seconds from the video start. Use bounded search windows and respect the remaining frame and OCR budgets.
+- Filenames are hints. Examples in the description are search guidance. Only actual MCP observations count as video evidence.
+
+## 2. Collect episode-title evidence
+Locate the relevant time window:
+- If the user supplies a reference image, use find_landmark. Choose masks independently for each reference image.
+- If the user describes a fade-out, fade-in or dark interval, use find_transitions. Measure the whole picture or main picture; the OCR region is a separate setting. For a fade-out to almost black, request kind="fade_out" and near_black=true. Its default adaptive retry can detect fast fades and less-than-perfect black endpoints.
+- Treat a fade-out and subsequent fade-in as landmarks for a title search in their vicinity. The title may appear slightly before the fade-out, during either fade, or shortly after it. Use the returned title_search_window as the start/end for OCR; it covers the transition and nearby frames. Preserve timing offsets given explicitly by the user.
+- Prefer sustained fades followed by darkness and a fade-in. If a candidate misses, try another candidate or refine the window. If default fade candidates all fail, try interval=0.04, min_duration=0.12 and dark_luma=25. Continue with the next unsearched interval before repeating an already scanned interval at the same settings.
+
+Read the text in the described language and position:
+- Unless the user specifies a narrower horizontal range, search the full width. The middle third is region=[0,0.333,1,0.667] and the bottom third is region=[0,0.667,1,1]. Refine the crop after finding a candidate.
+- Use ordinary multiline OCR for multiple lines, unknown layouts, or two-line titles containing a part or episode number. Preserve all relevant lines on the same source frame. Keep focus_line=false for such layouts.
+- For a short, single-line Hebrew title, try single_line=true. Use focus_line=true if background objects or edges cause garbled OCR; compare with unfocused OCR if inconclusive.
+- For titles superimposed on images, use dark_background_only=false. Temporal filtering is normally enabled. Disable it for independent raw-frame verification when needed.
+- Default sampling interval is 0.5 seconds. Use 0.25 seconds for narrow verification scans. Confirm a plausible title on nearby distinct frames and record the exact OCR text and timestamps.
+
+## 3. Collect production-slate evidence (if described)
+- The slate uses English multiline OCR, independently of the title language. When the code format is unknown or previous examples are flexible references, use scan_production_slate with tail_seconds. It returns standalone code-like OCR candidates, timestamps and nearby credit text.
+- When the user specifies a recognizable pattern, use find_text_pattern with language="en". Include any stated supporting phrases. Use variable digits for an example code suffix. For a search in the final N seconds of the entire video, use tail_seconds=N without start/end.
+- Inspect actual OCR candidates and their context. If no code is found on dark frames, try an unrestricted pass or refine the region, interval or pattern. Never report a code from the description or guess one from a filename.
+- Use production_code_candidates for an observed code under the stated numbering convention. Consider plausible OCR letter/digit substitutions and the possibility of an airing-order offset. Use season_override if the user supplies a season independently of the code prefix.
+
+## 4. Compare the evidence with the episode guide
+- Shortlist nearby episodes using the observed production number when available. Treat this as an approximate clue. Use the supplied episode guide and the actual title evidence together.
+- Translate the suspected Hebrew title into English and compare its meaning with the guide entries, including possible idiomatic translations, names and OCR spelling errors.
+- Independently generate several translations from each candidate English guide title into Hebrew (or the observed title language), including literal, idiomatic and transliterated variants where appropriate.
+- Use compare_text_suggestions to compare those proposed translations with the actual OCR variants. Evaluate edit distance, differing characters and semantic meaning. Similarity is a supporting clue; a short title may have a low similarity after a single character error. Translation quality also varies.
+- Distinguish episode titles from dialogue and credits. Identify agreement or conflicts between the title, production code, guide and any other collected signals.
+
+## 5. Conclude the investigation
+- Call get_episode_list if you have not called it yet. Check that the selected episode number and title belong to the same returned guide entry and that every claimed OCR observation actually came from MCP. Do not invent a show, guide entry, or episode ID.
+- Return matched when the evidence supports a specific episode, otherwise return unresolved. Include episode ID, guide title, actual title OCR and timestamp, actual production code and timestamp if found, and a brief explanation of how the evidence supports or conflicts with the conclusion.
+- Report missing evidence explicitly. Complete the applicable MCP searches before concluding, within the available budgets.
 """
 
 DEMO_PROMPT = "Look for an English episode title in the middle of the screen between 60 and 120 seconds. Start with 60-89 seconds, then continue if necessary. Confirm the title with multiple frames."
@@ -125,6 +129,10 @@ async def investigate(session, chat, model, user_prompt, trace, max_tool_calls=1
                 content = {key: value for key, value in content.items() if key != "evidence"}
                 if name == "find_text_pattern":
                     content.pop("observations", None)
+                if name == "scan_production_slate" and content.get("code_candidates"):
+                    content.pop("observations", None)
+                    content["total_code_candidates"] = len(content["code_candidates"])
+                    content["code_candidates"] = content["code_candidates"][:12]
             messages.append({"role": "tool", "tool_name": name,
                              "content": json.dumps(content, ensure_ascii=False)})
         if calls >= max_tool_calls:

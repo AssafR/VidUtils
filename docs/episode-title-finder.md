@@ -120,6 +120,44 @@ enable reasoning with a larger response budget. Its recorded reasoning is includ
 in the investigation story. The complete MCP response, including saved image paths,
 is retained in the communication log.
 
+### Investigation description template
+
+Use separate sections for each signal and its expected location. Add or omit
+sections according to what is known about the recording. A reusable description
+can look like this:
+
+```text
+Goal
+Identify the episode of Buffy the Vampire Slayer using the Season 4 guide.
+
+Evidence 1 — Episode title
+- Look near the beginning, in the vicinity of a fade-out and fade-in. The title
+  may appear just before, during, or shortly after either transition.
+- Search the first eight minutes for a landmark.
+- Read Hebrew text in the bottom third of the screen. It may span two lines,
+  with an episode number and a title in quotes, superimposed on the image.
+
+Evidence 2 — Closing production slate
+- Search the final 20 seconds of the entire video using English OCR.
+- Look for a standalone production code near copyright or production text.
+- Previous code formats (5V05, 4ADH14) are examples; discover the actual format.
+- The final two digits may suggest the approximate episode number.
+
+Cross-reference
+- Compare the observed code with nearby entries in the season guide.
+- Translate the observed Hebrew title into English and compare meanings.
+- Generate several Hebrew translations of candidate English guide titles.
+- Compare these suggestions against actual OCR text using MCP fuzzy matching.
+
+Conclusion
+- Give the episode ID and title, observed text and code with timestamps,
+  and report any missing or conflicting evidence.
+```
+
+The agent's system prompt provides the tool-specific investigation instructions
+for these steps. Keep the case-specific description focused on the observable
+signals, locations and conventions.
+
 When a title is expected within a window around an observed landmark, the model
 can call `scan_around(center, before_seconds, after_seconds, region, language, ...)`.
 MCP calculates the absolute time bounds, then uses the same OCR implementation
@@ -161,6 +199,15 @@ OCR/frame budget. Actual recognizer text, timestamps, supporting observations,
 confidence, evidence files and unconfirmed hits are retained in the trace.
 The tool requires neither a reference image nor an episode-specific text format.
 
+`scan_production_slate` searches the final seconds of the actual recording using
+English multiline OCR, regardless of the title language. It returns raw text
+and timestamps without requiring a particular production-code format. Its
+configurable broad regular expression looks for standalone alphanumeric lines
+with digit-like suffixes. It ranks matches using actual digits, supporting
+copyright/production phrases, distinct frames and OCR confidence. The model can use
+these observations to infer a new format; if the first dark-frame pass misses,
+it can request an unrestricted pass.
+
 ### Fade-based investigation
 
 `find_transitions(start, end, kind="fade_out", near_black=true)` exposes the
@@ -168,6 +215,13 @@ existing luminance-ramp detector. It returns actual candidate start/end times,
 brightness values, nearby dark intervals and following fade-ins. Longer sustained
 ramps appear first. Ordinary changes in scene brightness can still create false
 candidates. `scan_around` can examine text relative to any returned timestamp.
+Each event includes a `title_search_window` covering five seconds before the
+transition, the connected dark interval and fade-in, and five seconds afterward.
+When a near-black search yields no candidate, the default adaptive retry uses
+0.04-second sampling, a minimum ramp duration of 0.12 seconds and a darkness
+threshold of 25. Both passes are recorded. Set `adaptive=false` for strict
+thresholds, or specify relaxed thresholds explicitly if the first candidate
+searches fail to find a title.
 The agent also obtains actual video duration from MCP before interpreting tail
 search windows. For an explicit season and a code whose prefix is unrelated to
 season, `production_code_candidates` accepts `season_override`.
@@ -196,6 +250,64 @@ directory. The production-code tool rejects a code that has not been observed by
 OCR in the current live-video session. OCR substitutions in numeric suffixes are
 interpreted only under the supplied production-code convention; raw text remains
 available in the trace.
+
+When previous code examples are flexible references or the actual format is
+unknown, add `--discover-production`. This mode uses the full episode guide and
+treats the supplied season as a hint. Qwen selects a code from actual ranked
+slate OCR candidates. It then directs an interactive search agent to find and
+scan fade landmarks. The application includes same-frame text lines in the review,
+and checks independent candidate decisions before accepting an episode and
+title-run pair. The final selection is restricted to the actual guide, the
+observed code and the reviewed OCR runs. An unresolved decision is recorded if
+evidence validation fails.
+The code selector uses a concise direct structured request, with a reasoning
+retry if the response is incomplete or invalid. A separate request interprets
+the selected code's numbering convention. Neither step identifies the episode.
+Each candidate fade window is also reviewed separately to select plausible OCR
+title runs. A separate translation request translates each selected title into
+English without the episode guide or production code. The candidate reviewer
+then compares these translations, independently generated localized guide
+titles, and MCP's fuzzy matches. All stages have bounded structured outputs.
+
+### Interactive search agent (teaching example)
+
+`episode_search_agent.py` implements the title-search loop. Code interpretation
+and final episode comparison remain separate, small model tasks.
+
+1. **Observe.** The application provides the description, allowed time range,
+   previously searched windows, actual fade landmarks, compact OCR runs and
+   remaining OCR budget.
+2. **Decide.** Qwen selects one available action and gives a reason. It can choose
+   `find_fades`, `scan_title`, `review`, or `unresolved`. A second, small request
+   obtains the action-specific arguments with all required schema fields. This
+   avoids optional fields silently disappearing from small-model responses.
+3. **Validate.** The application checks time bounds, references to actual MCP
+   landmark IDs, supported OCR modes and duplicate searches before execution.
+   It parses timestamp strings deterministically rather than relying on the
+   model to convert minutes to seconds. After detecting new landmarks, it
+   requires at least one title scan before another fade search can be selected.
+4. **Act.** MCP performs fade detection or OCR. Full observations remain in the
+   communication log. Compact summaries become part of the next model request.
+5. **Repeat.** Qwen can choose a new time window or adjust its search based on
+   the returned evidence. A final review is required before an episode can be
+   accepted. An action budget prevents unbounded loops.
+
+For example, Qwen may prioritize 03:00–06:00, observe that no qualifying fade
+was found, and choose 00:00–03:10 next. If a landmark is detected, it can scan
+the recommended title window, refine the crop or switch OCR mode. The earlier
+window order is a hint to the model, and later actions depend on actual results.
+The application stops when Qwen requests a review of collected OCR or declares
+the search unresolved. Invalid actions are logged and returned as feedback.
+If repeated invalid or duplicate actions prevent progress, the application
+passes any already collected OCR to the independent evidence reviewer. An
+explicit unresolved decision or lack of OCR still stops the investigation.
+
+The deterministic tests in `tests/test_episode_search_agent.py` exercise the
+same loop with a simulated model and MCP, including a miss followed by a new
+window, actual landmark selection, and rejection of an out-of-bounds action.
+For a guided progression of eight increasingly complex simulation exercises,
+including an optional live local-model demonstration, see the
+[MCP and agent design lesson](mcp-agent-lesson.md).
 
 For production-code investigations with both landmarks and title OCR already
 recorded, `episode_candidate_review.py` provides a separate decision review using

@@ -20,6 +20,29 @@ def read_events(stream):
             raise ValueError(f"Invalid JSON on log line {number}: {exc}") from exc
 
 
+def video_path_from_event(event, seen=None):
+    """Read the video path recorded by MCP, including a saved investigation replay."""
+    payload = event["payload"]
+    if event["event"] == "mcp.start":
+        args = payload.get("args", [])
+        if "--video" in args and args.index("--video") + 1 < len(args):
+            return args[args.index("--video") + 1]
+    if event["event"] == "replay.source" and payload.get("trace"):
+        source = Path(payload["trace"])
+        seen = set() if seen is None else seen
+        try:
+            source = source.resolve()
+            if source in seen:
+                return None
+            seen.add(source)
+            with source.open(encoding="utf-8-sig") as stream:
+                return next((path for entry in read_events(stream)
+                             if (path := video_path_from_event(entry, seen))), None)
+        except (OSError, ValueError):
+            return None
+    return None
+
+
 def tool_result(payload):
     """Unwrap MCP's JSON-as-text or structured data for display."""
     if payload.get("isError"):
@@ -37,6 +60,8 @@ def tool_result(payload):
 
 
 def describe_call(name, arguments, actor="The model"):
+    if name == "scan_production_slate":
+        return f"{actor} asked MCP to read the final {arguments.get('tail_seconds', 20)} seconds using English multiline OCR."
     if name == "find_transitions":
         return (f"{actor} asked MCP to find {arguments.get('kind', 'any')} transitions between "
                 f"{timestamp(arguments['start'])} and {timestamp(arguments['end'])}.")
@@ -72,12 +97,18 @@ def describe_result(name, result):
     if isinstance(result, dict) and "error" in result:
         return f"MCP reported an error: {result['error']}"
     if name == "find_transitions" and isinstance(result, dict) and "events" in result:
-        lines = [f"MCP found {result['total_matches']} candidate transitions using the requested brightness criteria."]
+        lines = [f"MCP found {result['total_matches']} candidate transitions."]
+        for search in result.get("search_passes", []):
+            lines.append(f"- Search interval {search['interval']:g}s, minimum ramp {search['min_duration']:g}s, "
+                         f"dark brightness ≤ {search['dark_luma']:g}: {search['total_matches']} candidates.")
         for event in result["events"]:
             lines.append(f"- {event['kind']} {timestamp(event['start'])}–{timestamp(event['end'])}, "
                          f"mean brightness {event['start_luma']:.1f} → {event['end_luma']:.1f}.")
             for other in event.get("following_dark_intervals", []) + event.get("following_fade_ins", []):
                 lines.append(f"  - {other['kind']} {timestamp(other['start'])}–{timestamp(other['end'])}.")
+            if event.get("title_search_window"):
+                start, end = event["title_search_window"]
+                lines.append(f"  - Recommended title window {timestamp(start)}–{timestamp(end)}.")
         return "\n".join(lines)
     if name in ("find_landmark", "find_closing_landmark") and isinstance(result, dict) and "matches" in result:
         start, end = result["requested_window"]
@@ -98,7 +129,7 @@ def describe_result(name, result):
         if result.get("hit_limit_reached"):
             lines.append("The search reached its match limit.")
         return "\n\n".join(lines)
-    if name in ("scan_text", "scan_around", "find_text_pattern", "scan_persistent_text") and isinstance(result, dict) and "observations" in result:
+    if name in ("scan_text", "scan_around", "find_text_pattern", "scan_persistent_text", "scan_production_slate") and isinstance(result, dict) and "observations" in result:
         observations = result["observations"]
         lines = [f"MCP sampled {result['sampled_frames']} frames, made {result['ocr_calls']} OCR calls, "
                  f"and had {result['remaining_frames']} frames left in the investigation budget."]
@@ -108,6 +139,12 @@ def describe_result(name, result):
             lines.append("OCR was limited to frames with a predominantly black background.")
         if result.get("single_line"):
             lines.append("Used recognition-only OCR on a tightly cropped bright text line.")
+        if name == "scan_production_slate" and "code_candidates" in result:
+            lines.append(f"MCP found {len(result['code_candidates'])} standalone code-like strings with the configured regular expression.")
+            lines.extend(f"- `{candidate['code']}` at {timestamp(candidate['seconds'])}; "
+                         f"{len(candidate['source_seconds'])} distinct frames, confidence {candidate['confidence']:.0%}, "
+                         f"supporting phrases: {', '.join(candidate['supporting_phrases']) or 'none'}."
+                         for candidate in result["code_candidates"])
         if result.get("temporal") and not result.get("simulated"):
             lines.append("Temporal filtering was enabled for nearby samples, with raw-frame OCR as a fallback.")
         if result.get("scanned_window") != result.get("requested_window"):
@@ -200,8 +237,11 @@ def render_story(events):
     seen_final = False
     first_time = last_time = None
     total_frames = total_ocr = 0
+    video_path = None
     for entry in events:
         event, payload = entry["event"], entry["payload"]
+        if video_path is None and event in ("mcp.start", "replay.source"):
+            video_path = video_path_from_event(entry)
         last_time = datetime.fromisoformat(entry["time"])
         first_time = first_time or last_time
         if event == "mcp.start":
@@ -244,7 +284,7 @@ def render_story(events):
         elif event == "mcp.response" and pending:
             result = tool_result(payload)
             paragraphs.append(describe_result(pending, result))
-            if pending in ("scan_text", "scan_around", "find_text_pattern", "scan_persistent_text") and isinstance(result, dict):
+            if pending in ("scan_text", "scan_around", "find_text_pattern", "scan_persistent_text", "scan_production_slate") and isinstance(result, dict):
                 total_frames += result.get("sampled_frames", 0)
                 total_ocr += result.get("ocr_calls", 0)
             pending = None
@@ -256,12 +296,27 @@ def render_story(events):
             paragraphs.append("## Independent verification\n\n" + payload["message"])
         elif event == "error":
             paragraphs.append(f"## Investigation error\n\n{payload['type']}: {payload['message']}")
+        elif event == "selection_retry":
+            paragraphs.append(f"The application retried an incomplete code selection (completion reason {payload.get('done_reason') or 'unknown'}).")
+        elif event == "title_run_selection":
+            paragraphs.append(f"Title-run selection at {timestamp(payload['landmark_seconds']) if payload['landmark_seconds'] is not None else 'landmark'}: "
+                              f"{', '.join(payload['run_ids']) or 'none'}. {payload.get('explanation', '')}")
+        elif event == "search_action":
+            paragraphs.append("## Qwen's next search action\n\n" + json.dumps(payload, ensure_ascii=False))
+        elif event == "search_action_arguments":
+            paragraphs.append("Qwen's search arguments: " + json.dumps(payload, ensure_ascii=False))
+        elif event == "search_action_rejected":
+            paragraphs.append(f"The application rejected the proposed search action: {payload['reason']}")
+        elif event == "search_review_fallback":
+            paragraphs.append(payload["message"])
     if not seen_final:
         paragraphs.append("## Investigation incomplete\n\nThe log contains no final answer.")
     if first_time is not None:
         elapsed = (last_time - first_time).total_seconds()
         paragraphs.append(f"## Summary\n\n{step} MCP tool calls, {model_turn} model requests, "
                           f"{total_frames} sampled frames, {total_ocr} OCR calls, {elapsed:.1f} seconds elapsed.")
+    if video_path:
+        paragraphs.insert(1, f"**Video** `{video_path}`")
     return "\n\n".join(paragraphs)
 
 

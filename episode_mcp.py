@@ -22,6 +22,42 @@ DEMO_EPISODES = [
     {"id": "S01E03", "title": "The Last Crossing"},
 ]
 
+DEFAULT_SLATE_CODE_PATTERN = r"(?=.*[A-Z])(?=.*[0-9IOSZ])[A-Z0-9][A-Z0-9-]{0,9}[0-9IOSZ]{2}"
+
+
+def slate_code_candidates(observations, pattern=DEFAULT_SLATE_CODE_PATTERN):
+    """Collect distinct standalone code-like OCR lines with their frame context."""
+    if not pattern or len(pattern) > 256:
+        raise ValueError("Provide a nonempty code pattern of at most 256 characters")
+    try:
+        expression = re.compile(pattern, re.IGNORECASE)
+    except re.error as exc:
+        raise ValueError(f"Invalid production-code pattern: {exc}") from exc
+    candidates = {}
+    for observation in observations:
+        lines = observation["lines"]
+        context = [line["text"] for line in lines]
+        context_text = " ".join(context).casefold()
+        support = [phrase for phrase in ("copyright", "all rights reserved", "corporation", "production")
+                   if phrase in context_text]
+        for line in lines:
+            raw = line["text"].strip()
+            code = raw.strip("()[]{}\"'.,:; ")
+            if not expression.fullmatch(code):
+                continue
+            key = code.upper()
+            seconds = observation["seconds"]
+            candidate = candidates.setdefault(key, {"code": code, "source_seconds": [], "confidence": -1})
+            if seconds not in candidate["source_seconds"]:
+                candidate["source_seconds"].append(seconds)
+            if line["confidence"] > candidate["confidence"]:
+                candidate.update(raw_text=raw, seconds=seconds, confidence=line["confidence"], box=line["box"],
+                                 supporting_phrases=support, nearby_text=[text for text in context if text != raw],
+                                 evidence_file=observation.get("evidence_file"))
+    return sorted(candidates.values(), key=lambda candidate: (
+        -any(char.isdigit() for char in candidate["code"]), -len(candidate["supporting_phrases"]),
+        -len(candidate["source_seconds"]), -sum(char.isdigit() for char in candidate["code"]), -candidate["confidence"]))
+
 
 def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False, season=None, refresh_guide=False,
                 evidence_dir=None, reference=None, closing_reference=None):
@@ -280,7 +316,7 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
                              region: tuple[float, float, float, float] = (0, 0, 1, 1),
                              interval: float = .08, near_black: bool = False,
                              dark_luma: float = 10, min_duration: float = .4,
-                             min_luma_change: float = 12, max_results: int = 50) -> dict:
+                             min_luma_change: float = 12, max_results: int = 50, adaptive: bool = True) -> dict:
             """Find candidate fade-outs, fade-ins and sustained dark intervals within absolute seconds.
 
             For a fade-out to almost black, use kind='fade_out', near_black=true;
@@ -291,7 +327,14 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
             measure fade brightness over the main picture or whole frame, independently
             of the region in which text is expected. Longer sustained ramps are returned first.
             The result includes actual transition times and nearby dark/fade-in events
-            after a fade-out. No OCR budget is consumed.
+            after a fade-out, plus a recommended OCR window covering five seconds
+            before the fade-out through five seconds after the related fade-in.
+            Titles may appear before, during or after either fade. If near_black
+            is requested and no qualifying event is found, adaptive=true retries
+            with finer sampling (0.04 s), shorter ramps (0.12 s) and a relaxed
+            darkness threshold (25). Set adaptive=false for exactly the supplied
+            thresholds. The result reports the thresholds actually used. No OCR
+            budget is consumed.
             """
             x0, y0, x1, y1 = region
             if not (all(map(isfinite, (start, end, interval, dark_luma, min_duration, min_luma_change))) and
@@ -300,12 +343,25 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
                     0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1 and 1 <= max_results <= 200 and
                     kind in ("any", "fade_out", "fade_in", "dark_interval")):
                 raise ValueError("Specify a valid bounded transition search, region, thresholds and event kind")
-            events = scan_transitions(video, (start, end), patch=region, interval=interval,
-                                      dark_luma=dark_luma, min_duration=min_duration,
-                                      min_luma_change=min_luma_change)
-            selected = [event for event in events if (kind == "any" or event.kind == kind) and
-                        (not near_black or event.kind == "dark_interval" or
-                         (event.end_luma if event.kind == "fade_out" else event.start_luma) <= dark_luma)]
+            def search(sample_interval, darkness, duration):
+                events = scan_transitions(video, (start, end), patch=region, interval=sample_interval,
+                                          dark_luma=darkness, min_duration=duration,
+                                          min_luma_change=min_luma_change)
+                selected = [event for event in events if (kind == "any" or event.kind == kind) and
+                            (not near_black or event.kind == "dark_interval" or
+                             (event.end_luma if event.kind == "fade_out" else event.start_luma) <= darkness)]
+                return events, selected
+
+            events, selected = search(interval, dark_luma, min_duration)
+            search_passes = [{"interval": interval, "dark_luma": dark_luma, "min_duration": min_duration,
+                              "total_matches": len(selected)}]
+            if adaptive and near_black and not selected:
+                relaxed = (min(interval, .04), max(dark_luma, 25), min(min_duration, .12))
+                if relaxed != (interval, dark_luma, min_duration):
+                    interval, dark_luma, min_duration = relaxed
+                    events, selected = search(*relaxed)
+                    search_passes.append({"interval": interval, "dark_luma": dark_luma, "min_duration": min_duration,
+                                          "total_matches": len(selected)})
             selected.sort(key=lambda event: (-(event.end - event.start), event.start))
             observations = []
             for event in selected[:max_results]:
@@ -316,10 +372,14 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
                     result["following_fade_ins"] = [asdict(other) for other in events
                         if other.kind == "fade_in" and event.end - .1 <= other.start <= event.end + 5 and
                         (not near_black or other.start_luma <= dark_luma)]
+                related_end = max([event.end] + [other["end"] for other in result.get("following_dark_intervals", [])]
+                                  + [other["end"] for other in result.get("following_fade_ins", [])])
+                result["title_search_window"] = [max(0, event.start - 5), related_end + 5]
                 observations.append(result)
             return {"requested_window": [start, end], "kind": kind, "region": region, "interval": interval,
                     "near_black": near_black, "dark_luma": dark_luma, "events": observations,
-                    "total_matches": len(selected), "hit_limit_reached": len(selected) > max_results}
+                    "total_matches": len(selected), "hit_limit_reached": len(selected) > max_results,
+                    "search_passes": search_passes}
 
         @server.tool()
         def production_code_candidates(code: str, tolerance: int = 2, allow_ocr_substitutions: bool = False,
@@ -338,10 +398,10 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
             if video is not None and not any(re.search(r"(?<![A-Z0-9])" + re.escape(normalized) + r"(?![A-Z0-9])", text)
                                              for text in observed_text):
                 raise ValueError("This production code has not been observed by OCR in the current video. Search the actual text first; an example in the instructions is not evidence.")
-            prefix = r"\d+[A-Z]+" if season_override is None else r"[A-Z0-9]*[A-Z]"
+            prefix = r"\d+[A-Z][A-Z0-9]*" if season_override is None else r"[A-Z0-9]*[A-Z][A-Z0-9]*"
             if allow_ocr_substitutions and re.fullmatch(prefix + r"[0-9IOSZ]{2}", normalized):
                 normalized = normalized[:-2] + normalized[-2:].translate(str.maketrans("IOSZ", "1052"))
-            match = re.fullmatch(r"(\d+)[A-Z]+(\d{2})" if season_override is None else prefix + r"(\d{2})", normalized)
+            match = re.fullmatch(r"(\d+)[A-Z][A-Z0-9]*(\d{2})" if season_override is None else prefix + r"(\d{2})", normalized)
             if not match or not 0 <= tolerance <= 10 or (season_override is not None and season_override <= 0):
                 raise ValueError("Expected digits, letters, two final digits and tolerance between 0 and 10")
             if season_override is None:
@@ -527,6 +587,34 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
 
     scan_text.__doc__ = scan_text_impl.__doc__
     server.tool()(scan_text)
+
+    if not demo:
+        @server.tool()
+        def scan_production_slate(tail_seconds: float = 20,
+                                  region: tuple[float, float, float, float] = (0, 0, 1, 1),
+                                  interval: float = .5, dark_background_only: bool = True,
+                                  code_pattern: str = DEFAULT_SLATE_CODE_PATTERN) -> dict:
+            """Read English text in the closing production slate, without assuming a code format.
+
+            This tool always uses English multiline OCR on actual frames in the
+            final tail_seconds of the entire video. It is independent of the
+            language of the episode title. Use it first when the production-code
+            format is unknown. A broad configurable regular expression identifies
+            standalone alphanumeric OCR lines with digit-like suffixes. Candidates
+            are ranked by actual digits, nearby copyright/production phrases,
+            repeated frames and OCR confidence. Inspect the observed text to infer
+            the format. If no candidate matches, try a different code_pattern or
+            inspect the raw observations. The initial pass
+            selects predominantly dark frames; retry with dark_background_only
+            false if it misses. Use a narrower region or interval for refinement.
+            """
+            if not isfinite(tail_seconds) or not 0 < tail_seconds <= 120:
+                raise ValueError("tail_seconds must be in (0, 120]")
+            duration = video_duration()
+            result = scan_text_impl(max(0, duration - tail_seconds), region, "en", end=duration,
+                                    interval=interval, dark_background_only=dark_background_only, temporal=False)
+            return {**result, "tail_seconds": tail_seconds, "code_pattern": code_pattern,
+                    "code_candidates": slate_code_candidates(result["observations"], code_pattern)}
 
     @server.tool()
     def find_text_pattern(pattern: str, region: tuple[float, float, float, float], language: str,

@@ -70,6 +70,19 @@ def test_investigation_and_trace():
     assert "Investigation incomplete" in render_story(events[:-1])
 
 
+def test_investigation_story_displays_video_path_for_live_and_replay(tmp_path):
+    video = r"E:\Episodes\Buffy\Buffy  Season 4_00.mkv"
+    original = tmp_path / "trace.jsonl"
+    with original.open("w", encoding="utf-8") as stream:
+        Trace(stream).record("mcp.start", {"args": ["episode_mcp.py", "--video", video]})
+    expected = f"# Episode Finder investigation\n\n**Video** `{video}`"
+    with original.open(encoding="utf-8") as stream:
+        assert render_story(read_events(stream)).startswith(expected)
+    replay = io.StringIO()
+    Trace(replay).record("replay.source", {"trace": str(original)})
+    assert render_story(read_events(io.StringIO(replay.getvalue()))).startswith(expected)
+
+
 def test_tool_budget():
     async def exercise():
         async with stdio_client(StdioServerParameters(command=sys.executable, args=[str(SERVER), "--demo"])) as streams:
@@ -266,6 +279,16 @@ def test_production_code_is_approximate_guide_neighborhood(tmp_path):
     assert result["nominal_season"] == 4 and result["nominal_episode"] == 10
     assert [episode["id"] for episode in result["candidates"]] == ["S04E10", "S04E11", "S04E12"]
 
+    async def mixed_prefix():
+        return await server.call_tool("production_code_candidates", {
+            "code": "4X88I2", "season_override": 4, "tolerance": 2, "allow_ocr_substitutions": True})
+
+    response = asyncio.run(mixed_prefix())
+    blocks = response[0] if isinstance(response, tuple) else response
+    result = json.loads(blocks[0].text)
+    assert result["normalized_code"] == "4X8812"
+    assert result["nominal_episode"] == 12
+
 
 def test_find_transitions_filters_fades_to_dark_and_reports_following_events(tmp_path, monkeypatch):
     from video_probes import Transition
@@ -296,8 +319,44 @@ def test_find_transitions_filters_fades_to_dark_and_reports_following_events(tmp
     assert event["start"] == 5 and event["end"] == 6
     assert event["following_dark_intervals"][0]["end"] == 7
     assert event["following_fade_ins"][0]["end"] == 8
+    assert event["title_search_window"] == [0, 13]
     assert calls[0][1] == (0, 10)
     assert calls[0][2]["dark_luma"] == 10
+
+
+def test_find_transitions_adaptive_fast_fade_and_vicinity(tmp_path, monkeypatch):
+    from video_probes import Transition
+    import video_probes
+
+    calls = []
+
+    def scan(video, window, **kwargs):
+        calls.append(kwargs)
+        if kwargs["min_duration"] >= .4:
+            return ()
+        return (Transition("fade_out", 355.96, 356.32, 49.69, 11.48),
+                Transition("dark_interval", 356.16, 358.48, 23.54, 24.56),
+                Transition("fade_in", 358.04, 358.64, 14.42, 28.04))
+
+    monkeypatch.setattr(video_probes, "scan_transitions", scan)
+    guide = tmp_path / "guide.json"
+    guide.write_text('[{"id":"S04E01","title":"Example"}]', encoding="utf-8")
+    server = episode_mcp.make_server(video=Path("video.mkv"), guide=guide)
+
+    async def exercise(adaptive):
+        response = await server.call_tool("find_transitions", {"start": 350, "end": 365,
+            "kind": "fade_out", "near_black": True, "adaptive": adaptive})
+        blocks = response[0] if isinstance(response, tuple) else response
+        return json.loads(blocks[0].text)
+
+    strict = asyncio.run(exercise(False))
+    assert strict["events"] == [] and len(strict["search_passes"]) == 1
+    result = asyncio.run(exercise(True))
+    assert result["search_passes"][0]["total_matches"] == 0
+    assert result["search_passes"][1] == {"interval": .04, "dark_luma": 25,
+                                         "min_duration": .12, "total_matches": 1}
+    assert result["events"][0]["title_search_window"] == pytest.approx([350.96, 363.64])
+    assert calls[-1]["interval"] == .04
 
 
 def test_planned_workflow_interprets_example_as_variable_code_format():
@@ -315,6 +374,35 @@ def test_planned_workflow_interprets_example_as_variable_code_format():
                                          "region": "full_frame", "supporting_text": []})
 
 
+def test_production_code_selection_retries_empty_model_response(monkeypatch):
+    from types import SimpleNamespace
+    import episode_planned_agent
+
+    requests = []
+
+    def chat(url, request):
+        requests.append(request)
+        if len(requests) == 1:
+            return {"done_reason": "length", "message": {"content": ""}}
+        if len(requests) == 2:
+            return {"message": {"content": json.dumps({"raw_code": "3A8821", "explanation": "Actual OCR candidate"})}}
+        return {"message": {"content": json.dumps({"season_override": None, "explanation": "Leading season digit"})}}
+
+    monkeypatch.setattr(episode_planned_agent, "ollama_chat", chat)
+    stream = io.StringIO()
+    result = asyncio.run(episode_planned_agent.select_production_code(Trace(stream),
+        SimpleNamespace(model="test", url="local", season=4, instructions="Example code 5V05 is a reference."),
+        [{"code": "3A8821", "confidence": .84}]))
+    assert result["raw_code"] == "3A8821"
+    assert result["season_override"] is None
+    assert [request["think"] for request in requests] == [False, True, False]
+    assert requests[0]["format"] == requests[1]["format"]
+    assert "season_override" not in requests[0]["format"]["properties"]
+    assert "season_override" in requests[2]["format"]["properties"]
+    assert json.loads(requests[2]["messages"][-1]["content"])["raw_code"] == "3A8821"
+    assert "selection_retry" in stream.getvalue()
+
+
 def test_production_code_requires_observation_in_live_video_session(tmp_path):
     guide = tmp_path / "guide.json"
     guide.write_text('[{"id":"S02E05","title":"Example"}]', encoding="utf-8")
@@ -325,6 +413,68 @@ def test_production_code_requires_observation_in_live_video_session(tmp_path):
             await server.call_tool("production_code_candidates", {"code": "5V05", "season_override": 2})
 
     asyncio.run(exercise())
+
+
+def test_production_slate_always_uses_english_and_actual_tail(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    import av
+    import numpy as np
+    import episode_title_finder
+    import search_episode_title
+    from episode_title_finder import TextLine
+    from video_sampling import VideoSample
+
+    stream = SimpleNamespace(duration=120, time_base=1)
+    monkeypatch.setattr(av, "open", lambda *_: nullcontext(SimpleNamespace(streams=SimpleNamespace(video=[stream]))))
+    calls = []
+
+    def samples(video, start, end, interval):
+        calls.append((start, end, interval))
+        frame = np.zeros((40, 80, 3), dtype=np.uint8)
+        frame[10:12, 20:30] = 255
+        yield VideoSample(start, 100, frame)
+
+    def engines(extractor, languages, device):
+        assert languages == {"en"}
+        return {"en": lambda image: [TextLine("ZX123", (0, 0, 20, 10), .9)]}
+
+    monkeypatch.setattr(episode_title_finder, "sample_video", samples)
+    monkeypatch.setattr(search_episode_title, "load_engines", engines)
+    guide = tmp_path / "guide.json"
+    guide.write_text('[{"id":"S02E01","title":"Example"}]', encoding="utf-8")
+    server = episode_mcp.make_server(video=Path("dummy.mkv"), guide=guide)
+
+    async def exercise():
+        response = await server.call_tool("scan_production_slate", {"tail_seconds": 20})
+        blocks = response[0] if isinstance(response, tuple) else response
+        return json.loads(blocks[0].text)
+
+    result = asyncio.run(exercise())
+    assert calls == [(100.0, 120.0, .5)]
+    assert result["language"] == "en"
+    assert not result["single_line"] and not result["temporal"]
+    assert result["observations"][0]["lines"][0]["text"] == "ZX123"
+    assert result["tail_seconds"] == 20
+    assert result["code_candidates"][0]["code"] == "ZX123"
+
+
+def test_slate_code_candidates_rank_standalone_ocr_with_credit_context():
+    def line(text, confidence=.8):
+        return {"text": text, "confidence": confidence, "box": [10, 10, 30, 20]}
+
+    observations = [
+        {"seconds": 10, "lines": [line("SUMEVIO"), line("Guest starring") ]},
+        {"seconds": 11, "lines": [line("Copyright 2000"), line("4XQ07", .7), line("All rights reserved")]},
+        {"seconds": 12, "lines": [line("Copyright 2000"), line("4XQ07", .9), line("SVOS")]},
+    ]
+    candidates = episode_mcp.slate_code_candidates(observations)
+    assert candidates[0]["code"] == "4XQ07"
+    assert candidates[0]["seconds"] == 12
+    assert candidates[0]["source_seconds"] == [11, 12]
+    assert candidates[0]["supporting_phrases"] == ["copyright"]
+    assert {candidate["code"] for candidate in candidates} == {"4XQ07", "SVOS", "SUMEVIO"}
+    assert [candidate["code"] for candidate in episode_mcp.slate_code_candidates(observations, r"4XQ\d{2}")] == ["4XQ07"]
 
 
 def test_persistent_text_uses_actual_track_samples_and_both_polarities(tmp_path, monkeypatch):
@@ -516,6 +666,65 @@ def test_candidate_review_requires_opt_in_to_tail_ocr_without_closing_match():
     events = events[1:-2] + exchange("find_text_pattern", {"tail_seconds": 30, "requested_window": [2470, 2500]})
     _, _, closing, reference, _, closing_window, _ = collect_evidence(events, allow_tail_ocr=True)
     assert not closing and reference is None and closing_window == [2470, 2500]
+
+
+def test_discovery_replay_keeps_multiple_landmarks_and_actual_multiline_title():
+    from episode_candidate_review import collect_evidence
+
+    def exchange(name, result):
+        return [{"event": "mcp.request", "payload": {"name": name}},
+                {"event": "mcp.response", "payload": {"structuredContent": result}}]
+
+    events = exchange("get_episode_list", {"episodes": [{"id": "S03E21", "title": "Example"}]})
+    events += exchange("scan_production_slate", {"requested_window": [2480, 2500], "language": "en", "observations": []})
+    events += [{"event": "selected_production_code", "payload": {"code": "3X8821"}}]
+    events += [{"event": "selected_transition", "payload": {"seconds": 200, "title_search_window": [195, 210]}}]
+    events += [{"event": "selected_transition", "payload": {"seconds": 220, "title_search_window": [215, 230]}}]
+    events += exchange("scan_text", {"language": "he", "observations": [{"seconds": 223, "lines": [
+        {"text": "מה התחום שלי", "confidence": .9}, {"text": "חלק א", "confidence": .8}]}]})
+    _, opening, _, _, observations, window, codes = collect_evidence(events, allow_tail_ocr=True, compare_all_landmarks=True)
+    assert [landmark["seconds"] for landmark in opening] == [200, 220]
+    assert window == [2480, 2500] and codes == {"3X8821"}
+    assert observations[-1]["text"] == "מה התחום שלי חלק א"
+    assert observations[-1]["seconds"] == 223
+
+
+def test_discovery_review_rejects_unobserved_code_or_unsupported_title():
+    from episode_candidate_review import validate_review_selection
+
+    selection = {"episode_id": "S03E21", "title_run_id": "T02", "raw_code": "3X8821", "explanation": "Title evidence"}
+    reviews = [{"episode": {"id": "S03E21"}, "title_run_id": "T02", "supported": True}]
+    assert validate_review_selection(selection, reviews, ["3X8821"]) == selection
+    assert validate_review_selection({**selection, "raw_code": "4ADH14"}, reviews, ["3X8821"])["episode_id"] == "unresolved"
+    assert validate_review_selection({**selection, "title_run_id": "T01"}, reviews, ["3X8821"])["episode_id"] == "unresolved"
+    assert validate_review_selection(selection, [{**reviews[0], "supported": False}], ["3X8821"])["episode_id"] == "unresolved"
+
+
+def test_select_and_translate_title_are_independent_bounded_tasks():
+    from episode_candidate_review import select_title_runs, translate_observed_title
+
+    runs = [{"id": "T01", "text": "באפי ציידת הערפדים", "variants": ["באפי ציידת הערפדים"], "landmark_seconds": 310},
+            {"id": "T02", "text": "טקס הסיום חלק א", "variants": ["טקס הסיום חלק א"], "landmark_seconds": 356}]
+    requests = []
+
+    async def chat(trace, prompt, evidence, schema, think):
+        requests.append(evidence)
+        if len(requests) == 1:
+            return {"run_ids": [], "explanation": "Series title"}
+        if len(requests) == 2:
+            return {"run_ids": ["T02"], "explanation": "Two-part title"}
+        return {"english_translation": "Graduation ceremony part I", "possible_correction": "", "explanation": "Literal translation"}
+
+    async def exercise():
+        trace = Trace(io.StringIO())
+        selected = await select_title_runs(chat, trace, runs, "Hebrew")
+        assert [run["id"] for run in selected] == ["T02"]
+        return await translate_observed_title(chat, trace, selected[0], "Hebrew")
+
+    result = asyncio.run(exercise())
+    assert result["observation_id"] == "T02"
+    assert len(requests[0]["ocr_runs"]) == len(requests[1]["ocr_runs"]) == 1
+    assert requests[2] == {"ocr_text": runs[1]["text"], "ocr_variants": runs[1]["variants"]}
 
 
 def test_find_text_pattern_confirms_support_on_same_frame_and_stops(tmp_path, monkeypatch):
