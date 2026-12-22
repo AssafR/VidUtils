@@ -91,7 +91,7 @@ The host asks the model for a next action or a structured decision and sends val
 | `search_episode_title.py` | Baseline CLI, local English and Hebrew OCR adapters and catalog loading. |
 | `episode_title_finder.py` | Typed OCR observations, regions, aliases, candidate ranking, normalization, edit-distance comparison and baseline search. |
 | `epguides.py` | Parse, load and cache the show's episode guide, with optional season filtering. |
-| `episode_mcp.py` | Tool exposure, actual video session state, search budgets, evidence files, structured observations and code interpretation. |
+| `mcp/server.py`, `mcp/tools/episode.py` | Tool exposure, actual video session state, search budgets, evidence files, structured observations and code interpretation. |
 | `episode_agent.py` | General local LLM tool loop, MCP startup and complete trace recording. |
 | `episode_planned_agent.py` | Structured clue extraction, explicit acquisition workflow, and flexible production-code discovery. |
 | `episode_search_agent.py` | Interactive controller for finding fades and scanning likely title windows using the accumulated observations. |
@@ -164,7 +164,7 @@ This pipeline is fast to understand, reproducible and useful as an experimental 
 
 ## 7. MCP and the local LLM
 
-MCP (Model Context Protocol) gives a language model structured access to domain-specific capabilities. The Python host in `episode_agent.py` launches `episode_mcp.py` as a local subprocess over standard input/output, initializes an MCP session, discovers tools and supplies their schemas to Ollama. The model requests a tool call. The application calls the server, records the response and forwards the result. The model can then choose a different tool, a narrower search or a conclusion.
+MCP (Model Context Protocol) gives a language model structured access to domain-specific capabilities. The Python host in `episode_agent.py` launches `vidutils.cli.episode_mcp` as a local subprocess over standard input/output, initializes an MCP session, discovers tools and supplies their schemas to Ollama. The model requests a tool call. The application calls the server, records the response and forwards the result. The model can then choose a different tool, a narrower search or a conclusion.
 
 The first teaching demo exposed `get_episode_list` and `scan_text`. It used simulated OCR that returned the title `SECOND WIND` between 90 and 93 seconds. This allowed debugging the conversation and tool transport without a recording or OCR models. The agent then expanded to real recordings and additional tools.
 
@@ -456,7 +456,7 @@ The images listed here are local file references and would need to be supplied t
 
 Primary repository documentation: `docs/episode-title-finder.md`, `data/subtitle_locations.md`, `pyproject.toml`.
 
-Implementation: `episode_title_finder.py`, `search_episode_title.py`, `episode_agent.py`, `episode_mcp.py`, `episode_planned_agent.py`, `episode_search_agent.py`, `episode_candidate_review.py`, `epguides.py`, `video_sampling.py`, `video_probes.py`, `locate_breaks.py`, `temporal_glyphs.py`, `ocr_diagnostics.py`, `episode_search_story.py`, `episode_investigation_story.py`.
+Implementation: `episode_title_finder.py`, `search_episode_title.py`, `episode_agent.py`, `mcp/server.py`, `mcp/tools/episode.py`, `episode_planned_agent.py`, `episode_search_agent.py`, `episode_candidate_review.py`, `epguides.py`, `video_sampling.py`, `video_probes.py`, `locate_breaks.py`, `temporal_glyphs.py`, `ocr_diagnostics.py`, `episode_search_story.py`, `episode_investigation_story.py`.
 
 Historical Git revisions: `3e44ed6`, `15f39b1`, `7581738`, `ea94485`, `19553f5`, `83da836`.
 

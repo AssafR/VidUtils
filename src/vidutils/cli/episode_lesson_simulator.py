@@ -10,23 +10,24 @@ import asyncio
 import sys
 from pathlib import Path
 
-from vidutils.episode import episode_lesson_simulator
+from vidutils.episode.episode_lesson_simulator import run_lesson
+from vidutils.mcp.tools.lesson import SCENARIOS, make_lesson_server
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scenario", choices=episode_lesson_simulator.SCENARIOS, required=True)
+    parser.add_argument("--scenario", choices=SCENARIOS, required=True)
     parser.add_argument("--model", default="qwen3:8b")
     parser.add_argument("--url", default="http://localhost:11434")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--stdio", action="store_true", help="Host only the simulated MCP server over stdio")
     args = parser.parse_args()
     if args.stdio:
-        episode_lesson_simulator.make_lesson_server(args.scenario).run(transport="stdio")
+        make_lesson_server(args.scenario).run(transport="stdio")
     elif args.output is None:
         parser.error("Provide --output for an investigation or --stdio for the MCP server")
     else:
-        asyncio.run(episode_lesson_simulator.run_lesson(args))
+        asyncio.run(run_lesson(args))
 
 
 def console_main():

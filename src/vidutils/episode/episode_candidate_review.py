@@ -7,7 +7,7 @@ import re
 
 from vidutils.episode.episode_agent import Trace, ollama_chat
 from vidutils.episode.episode_investigation_story import read_events, tool_result, write_story
-from vidutils.episode.episode_mcp import make_server
+from vidutils.mcp.server import make_server
 from vidutils.episode.episode_title_finder import normalize_title
 
 

@@ -10,7 +10,6 @@ import re
 import sys
 from uuid import uuid4
 
-from mcp.server.fastmcp import FastMCP
 from vidutils.episode.epguides import load_epguides
 
 
@@ -57,8 +56,9 @@ def slate_code_candidates(observations, pattern=DEFAULT_SLATE_CODE_PATTERN):
         -len(candidate["source_seconds"]), -sum(char.isdigit() for char in candidate["code"]), -candidate["confidence"]))
 
 
-def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False, season=None, refresh_guide=False,
-                evidence_dir=None, reference=None, closing_reference=None):
+def register_episode_tools(server, *, video, guide, extractor, device, demo, season,
+                           refresh_guide, evidence_dir, reference, closing_reference):
+    """Register episode tools with independent state and budgets for one investigation."""
     if not demo:
         # Initialize native video libraries before the MCP stdio event loop starts.
         with redirect_stdout(sys.stderr):
@@ -70,7 +70,6 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
             from vidutils.episode.video_probes import scan_transitions, track_glyphs, composite_glyphs_with_samples
             import cv2
             import av
-    server = FastMCP("Episode Finder")
     remote_guide = not demo and "://" in str(guide)
     guide_result = None
     if demo:
@@ -714,5 +713,3 @@ def make_server(video=None, guide=None, extractor=None, device="cpu", demo=False
             return scan_text(max(0, center - before_seconds), region, language, end=center + after_seconds,
                              interval=interval, dark_background_only=dark_background_only,
                              single_line=single_line, temporal=temporal, focus_line=focus_line)
-
-    return server

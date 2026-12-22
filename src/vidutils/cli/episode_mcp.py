@@ -6,7 +6,7 @@ from contextlib import redirect_stdout
 from importlib.util import find_spec
 from pathlib import Path
 
-from vidutils.episode import episode_mcp
+from vidutils.mcp.server import make_server
 
 
 def main():
@@ -29,7 +29,7 @@ def main():
         # initialized before the MCP stdio event loop starts its threads.
         with redirect_stdout(sys.stderr):
             import paddle
-    episode_mcp.make_server(args.video, args.guide, args.extractor, args.device, args.demo,
+    make_server(args.video, args.guide, args.extractor, args.device, args.demo,
                 args.season, args.refresh_guide, args.evidence_dir, args.reference,
                 args.closing_reference).run(transport="stdio")
 

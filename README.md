@@ -47,7 +47,8 @@ metrics and reference-image samples are in `data/samples/`.
 - `trimming/`: padding and noise detection, trimming, and boundary inspection.
 - `breaks/`: reference matching and cutting video blocks.
 - `crop/`, `audio/`, `vhs/`: crop detection, audio analysis, and VHS conversion and review.
-- `episode/`: episode recognition, OCR, video probes, MCP tools, and agents.
+- `episode/`: episode recognition, OCR, video probes, and agents.
+- `mcp/`: MCP server construction and feature-specific tool registration, including the simulated lesson tools.
 - `cli/`: command-line argument parsing and orchestration.
 
 Import processing functions from their qualified package modules. For example,

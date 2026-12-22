@@ -19,11 +19,11 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from vidutils.episode.episode_agent import Trace
-import vidutils.episode.episode_mcp as episode_mcp
+from vidutils.mcp.server import make_server
 import vidutils.episode.episode_planned_agent as episode_planned_agent
 import vidutils.episode.episode_search_agent as episode_search_agent
 from vidutils.episode.episode_candidate_review import choose_evidence, validate_review_selection
-from vidutils.episode.episode_lesson_simulator import BOTTOM, call_lesson_tool, make_lesson_server
+from vidutils.mcp.tools.lesson import BOTTOM, call_lesson_tool, make_lesson_server
 from vidutils.episode.episode_investigation_story import read_events
 
 
@@ -249,7 +249,7 @@ def test_lesson_08_combine_title_translation_and_production_code_with_evidence_v
         # Use the real deterministic guide/code tool for the selected raw code.
         guide_path = tmp_path / "guide.json"
         guide_path.write_text(json.dumps(guide), encoding="utf-8")
-        server = episode_mcp.make_server(guide=guide_path)
+        server = make_server(guide=guide_path)
         neighborhood = await call_lesson_tool(server, "production_code_candidates", {"code": code["raw_code"], "tolerance": 1})
         assert neighborhood["nominal_season"] == 3 and neighborhood["nominal_episode"] == 2
 

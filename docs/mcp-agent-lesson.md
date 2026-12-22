@@ -8,7 +8,7 @@
 - Separate deterministic machine vision and text matching from linguistic reasoning.
 - Validate arguments, preserve evidence, prevent repeated actions and handle missing signals.
 
-The [lesson simulator](../src/vidutils/episode/episode_lesson_simulator.py) represents fictional recordings using prepared fade and OCR observations. It requires neither actual recordings nor OCR models. The real search controller in [episode_search_agent.py](../src/vidutils/episode/episode_search_agent.py) uses the same MCP-style tool contracts as it does during a real investigation. The actual character-comparison and production-code ranking functions are reused.
+The [lesson simulator](../src/vidutils/mcp/tools/lesson.py) represents fictional recordings using prepared fade and OCR observations. It requires neither actual recordings nor OCR models. The real search controller in [episode_search_agent.py](../src/vidutils/episode/episode_search_agent.py) uses the same MCP-style tool contracts as it does during a real investigation. The actual character-comparison and production-code ranking functions are reused.
 
 The deterministic tests substitute a scripted model for Ollama. Its decisions are driven by assertions about the observations it receives. This makes the expected sequence repeatable and allows students to isolate errors in the application, tools or loop. A separate exercise runs the same simulator with a real local LLM.
 

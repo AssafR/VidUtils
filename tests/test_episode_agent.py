@@ -16,7 +16,8 @@ from mcp.client.stdio import stdio_client
 
 from vidutils.episode.episode_agent import Trace, investigate
 import vidutils.episode.episode_agent as episode_agent
-import vidutils.episode.episode_mcp as episode_mcp
+from vidutils.mcp.server import make_server
+from vidutils.mcp.tools import episode as episode_tools
 from vidutils.episode.episode_investigation_story import read_events, render_story
 
 
@@ -114,7 +115,7 @@ def test_default_interval_and_separate_ocr_budget():
 
 
 def test_relative_scan_duration_uses_absolute_landmark_time():
-    server = episode_mcp.make_server(demo=True)
+    server = make_server(demo=True)
 
     async def exercise():
         return await server.call_tool("scan_text", {"start": 335, "duration_seconds": 30,
@@ -173,8 +174,8 @@ def test_mcp_episode_list_uses_epguides_once(monkeypatch):
         calls.append((source, season, refresh))
         return guide
 
-    monkeypatch.setattr(episode_mcp, "load_epguides", load)
-    server = episode_mcp.make_server(guide=guide["source"], season=2)
+    monkeypatch.setattr(episode_tools, "load_epguides", load)
+    server = make_server(guide=guide["source"], season=2)
 
     async def exercise():
         await server.call_tool("get_episode_list", {})
@@ -196,7 +197,7 @@ def test_landmark_tool_reuses_locate_breaks(monkeypatch, tmp_path):
         return [locate_breaks.ReferenceMatch(50.5, references[0], 42.0)]
 
     monkeypatch.setattr(locate_breaks, "find_reference_matches", match)
-    server = episode_mcp.make_server(video=Path("video.mkv"), guide="https://epguides.com/Example/",
+    server = make_server(video=Path("video.mkv"), guide="https://epguides.com/Example/",
                                     reference=reference)
 
     async def exercise():
@@ -229,7 +230,7 @@ def test_closing_landmark_uses_tail_and_mask(monkeypatch, tmp_path):
     container = SimpleNamespace(streams=SimpleNamespace(video=[SimpleNamespace(duration=None)]),
                                 duration=1000 * av.time_base)
     monkeypatch.setattr(av, "open", lambda _: nullcontext(container))
-    server = episode_mcp.make_server(video=Path("video.mkv"), guide="https://epguides.com/Example/",
+    server = make_server(video=Path("video.mkv"), guide="https://epguides.com/Example/",
                                     closing_reference=reference)
 
     async def exercise():
@@ -247,7 +248,7 @@ def test_closing_landmark_uses_tail_and_mask(monkeypatch, tmp_path):
 def test_production_code_is_approximate_guide_neighborhood(tmp_path):
     guide = tmp_path / "guide.json"
     guide.write_text(json.dumps([{"id": f"S04E{i:02d}", "title": str(i)} for i in range(10, 19)]), encoding="utf-8")
-    server = episode_mcp.make_server(guide=guide)
+    server = make_server(guide=guide)
 
     async def exercise():
         return await server.call_tool("production_code_candidates", {"code": "4ADH12", "tolerance": 2})
@@ -308,7 +309,7 @@ def test_find_transitions_filters_fades_to_dark_and_reports_following_events(tmp
     monkeypatch.setattr(video_probes, "scan_transitions", scan)
     guide = tmp_path / "guide.json"
     guide.write_text('[{"id":"S02E01","title":"Title"}]', encoding="utf-8")
-    server = episode_mcp.make_server(video=Path("video.mkv"), guide=guide)
+    server = make_server(video=Path("video.mkv"), guide=guide)
 
     async def exercise():
         response = await server.call_tool("find_transitions", {"start": 0, "end": 10, "kind": "fade_out", "near_black": True})
@@ -343,7 +344,7 @@ def test_find_transitions_adaptive_fast_fade_and_vicinity(tmp_path, monkeypatch)
     monkeypatch.setattr(video_probes, "scan_transitions", scan)
     guide = tmp_path / "guide.json"
     guide.write_text('[{"id":"S04E01","title":"Example"}]', encoding="utf-8")
-    server = episode_mcp.make_server(video=Path("video.mkv"), guide=guide)
+    server = make_server(video=Path("video.mkv"), guide=guide)
 
     async def exercise(adaptive):
         response = await server.call_tool("find_transitions", {"start": 350, "end": 365,
@@ -408,7 +409,7 @@ def test_production_code_selection_retries_empty_model_response(monkeypatch):
 def test_production_code_requires_observation_in_live_video_session(tmp_path):
     guide = tmp_path / "guide.json"
     guide.write_text('[{"id":"S02E05","title":"Example"}]', encoding="utf-8")
-    server = episode_mcp.make_server(video=Path("dummy.mkv"), guide=guide)
+    server = make_server(video=Path("dummy.mkv"), guide=guide)
 
     async def exercise():
         with pytest.raises(Exception, match="not been observed"):
@@ -445,7 +446,7 @@ def test_production_slate_always_uses_english_and_actual_tail(tmp_path, monkeypa
     monkeypatch.setattr(search_episode_title, "load_engines", engines)
     guide = tmp_path / "guide.json"
     guide.write_text('[{"id":"S02E01","title":"Example"}]', encoding="utf-8")
-    server = episode_mcp.make_server(video=Path("dummy.mkv"), guide=guide)
+    server = make_server(video=Path("dummy.mkv"), guide=guide)
 
     async def exercise():
         response = await server.call_tool("scan_production_slate", {"tail_seconds": 20})
@@ -470,13 +471,13 @@ def test_slate_code_candidates_rank_standalone_ocr_with_credit_context():
         {"seconds": 11, "lines": [line("Copyright 2000"), line("4XQ07", .7), line("All rights reserved")]},
         {"seconds": 12, "lines": [line("Copyright 2000"), line("4XQ07", .9), line("SVOS")]},
     ]
-    candidates = episode_mcp.slate_code_candidates(observations)
+    candidates = episode_tools.slate_code_candidates(observations)
     assert candidates[0]["code"] == "4XQ07"
     assert candidates[0]["seconds"] == 12
     assert candidates[0]["source_seconds"] == [11, 12]
     assert candidates[0]["supporting_phrases"] == ["copyright"]
     assert {candidate["code"] for candidate in candidates} == {"4XQ07", "SVOS", "SUMEVIO"}
-    assert [candidate["code"] for candidate in episode_mcp.slate_code_candidates(observations, r"4XQ\d{2}")] == ["4XQ07"]
+    assert [candidate["code"] for candidate in episode_tools.slate_code_candidates(observations, r"4XQ\d{2}")] == ["4XQ07"]
 
 
 def test_persistent_text_uses_actual_track_samples_and_both_polarities(tmp_path, monkeypatch):
@@ -497,7 +498,7 @@ def test_persistent_text_uses_actual_track_samples_and_both_polarities(tmp_path,
     monkeypatch.setattr(search_episode_title, "load_hebrew_engines", lambda *_: (recognize, recognize))
     guide = tmp_path / "guide.json"
     guide.write_text('[{"id":"S02E01","title":"Title"}]', encoding="utf-8")
-    server = episode_mcp.make_server(video=Path("dummy.mkv"), guide=guide, evidence_dir=tmp_path / "evidence")
+    server = make_server(video=Path("dummy.mkv"), guide=guide, evidence_dir=tmp_path / "evidence")
 
     async def exercise():
         response = await server.call_tool("scan_persistent_text", {"start": 0, "end": 3,
@@ -514,7 +515,7 @@ def test_persistent_text_uses_actual_track_samples_and_both_polarities(tmp_path,
 
 
 def test_scan_around_calculates_window_and_uses_common_budget(tmp_path):
-    server = episode_mcp.make_server(demo=True, reference=tmp_path / "reference.png")
+    server = make_server(demo=True, reference=tmp_path / "reference.png")
 
     async def exercise():
         response = await server.call_tool("scan_around", {
@@ -555,7 +556,7 @@ def test_candidate_review_groups_actual_reads_and_resolves_ids():
 def test_compare_text_suggestions_mcp_preserves_ocr_and_character_differences(tmp_path):
     guide = tmp_path / "guide.json"
     guide.write_text(json.dumps([{"id": "S02E08", "title": "The Dark Age"}]), encoding="utf-8")
-    server = episode_mcp.make_server(guide=guide)
+    server = make_server(guide=guide)
 
     async def exercise():
         response = await server.call_tool("compare_text_suggestions", {"suggestions": ["תקופה אפלה", "העידן האפל"],
@@ -755,7 +756,7 @@ def test_find_text_pattern_confirms_support_on_same_frame_and_stops(tmp_path, mo
     monkeypatch.setattr(search_episode_title, "load_engines", lambda *_: {"en": recognize})
     guide = tmp_path / "guide.json"
     guide.write_text('[{"id":"S01E01","title":"Title"}]', encoding="utf-8")
-    server = episode_mcp.make_server(video=Path("dummy.mkv"), guide=guide, evidence_dir=tmp_path / "evidence")
+    server = make_server(video=Path("dummy.mkv"), guide=guide, evidence_dir=tmp_path / "evidence")
 
     async def exercise():
         response = await server.call_tool("find_text_pattern", {"pattern": r"ZX\d{3}", "region": [.2, .2, .6, .6],
@@ -777,7 +778,7 @@ def test_find_text_pattern_confirms_support_on_same_frame_and_stops(tmp_path, mo
 
 
 def test_find_text_pattern_tail_and_missing_support_in_demo():
-    server = episode_mcp.make_server(demo=True)
+    server = make_server(demo=True)
 
     async def exercise():
         response = await server.call_tool("find_text_pattern", {"pattern": "SECOND WIND", "language": "en",
@@ -822,7 +823,7 @@ def test_temporal_default_and_actual_ocr_evidence(tmp_path, monkeypatch):
     guide = tmp_path / "guide.json"
     guide.write_text('[{"id":"S01E01","title":"Title"}]', encoding="utf-8")
     evidence_dir = tmp_path / "evidence"
-    server = episode_mcp.make_server(video=Path("dummy.mkv"), guide=guide, evidence_dir=evidence_dir)
+    server = make_server(video=Path("dummy.mkv"), guide=guide, evidence_dir=evidence_dir)
 
     async def exercise():
         return await server.call_tool("scan_text", {"start": 0, "end": .4, "interval": .2,

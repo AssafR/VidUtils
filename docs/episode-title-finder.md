@@ -102,7 +102,8 @@ confidence change as an improvement.
 
 ### Version 1: local LLM and two MCP tools
 
-`episode_agent.py` launches `episode_mcp.py` as a local MCP subprocess. The
+`episode_agent.py` launches `vidutils.cli.episode_mcp` as a local MCP subprocess.
+The [server factory](../src/vidutils/mcp/server.py) registers the [episode tools](../src/vidutils/mcp/tools/episode.py). The
 agent discovers `get_episode_list` and `scan_text`, sends their schemas to
 Ollama, and forwards each tool result back to the model. The model decides
 which time range, region and language to try next, then reports its conclusion.
