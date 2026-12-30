@@ -63,11 +63,11 @@ dev = [
 ]
 ocr = [
     # The extractor's CUDA stack currently requires Python 3.12 or 3.13.
-    "paddleocr~=3.4.0; python_version < '3.14'",
+    "paddleocr; python_version < '3.14'",
     "paddleocr-hebrew; python_version < '3.14'",
-    "paddlepaddle-gpu>=3.3,<4.dev0; python_version < '3.14'",
-    "onnxruntime-gpu==1.20.1; python_version < '3.14'",
-    "nvidia-cudnn-cu11==8.9.5.29; sys_platform == 'win32'",
+    "paddlepaddle-gpu; python_version < '3.14'",
+    "onnxruntime-gpu; python_version < '3.14'",
+    "nvidia-cudnn-cu11; sys_platform == 'win64'",
     "nvidia-cublas-cu11>=11.11.3.6; python_version < '3.14'",
     "nvidia-cuda-runtime-cu11; python_version < '3.14'",
     "nvidia-cufft-cu11; python_version < '3.14'",
