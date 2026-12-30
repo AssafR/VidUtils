@@ -17,7 +17,9 @@ The app samples crop and cadence evidence and shows three tabs:
   filter and delivery settings. The desktop default uses H.265 NVENC,
   audio selected by the channel classifier, and a sibling `_CUSTOMER.mkv` output. One-frame-per-field
   deinterlacing adds the planned output rate to the name (for example,
-  `_CUSTOMER_50p.mkv` for 25 fps input). It requires a
+  `_CUSTOMER_50p.mkv` for 25 fps input). See [How the planner chooses
+  FPS and preserves sync](vhs-frame-rate-and-sync.md) for the timestamp
+  checks and a worked 31 vs. 29.97 fps example. It requires a
   compatible FFmpeg build and NVIDIA hardware when run later. The command
   refuses to overwrite an existing output and preserves source display
   geometry without the reference batch file's fixed 4:3 override.
@@ -287,6 +289,10 @@ then handles frames that field matching still marks as interlaced. Mixed, inconc
 possible field-rate, and possible 3:2 results require review before a chain
 is emitted. After confirming field-rate motion, pass
 `--treatment deinterlace` for CPU BWDIF with one output frame per field.
+This yields 50p from 25 interlaced pictures/s or 59.94p from 30000/1001.
+The [frame-rate and sync guide](vhs-frame-rate-and-sync.md) explains how
+the planner resolves conflicting rates and keeps field timestamps through NVENC.
+
 Automatic detelecine is deferred until real footage validates the path.
 For independently verified constant-frame-rate hard 3:2 footage, use
 `--treatment detelecine`. It emits field matching, single-rate BWDIF for

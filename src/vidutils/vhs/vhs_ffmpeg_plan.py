@@ -14,7 +14,7 @@ from vidutils.vhs.interlacing_recommendation import (
     read_trace,
     recommend_interlacing,
 )
-from vidutils.vhs.pal_cadence_probe import measure_sampled_windows, sample_luma_windows
+from vidutils.vhs.pal_cadence_probe import measure_sampled_windows, presentation_fps, sample_luma_windows
 
 
 MAX_EXTRA_CADENCE_ROUNDS = 3
@@ -145,6 +145,7 @@ def analyze_video(path, *, trace=None, samples=100, cadence_windows=12,
             frames += sum(len(frames) for _, frames in extra)
             windows_count += len(extra)
             extra_windows += len(extra)
+    source_fps = presentation_fps(path, fps)
     crop_progress = stage("Measuring crop and subtitle boundaries", .45, .90)
     crop = analyze_crop_video(path, sample_count=samples, seed=seed,
                               end_trim=0 if sample_ends else DEFAULT_CROP_END_TRIM,
@@ -154,7 +155,7 @@ def analyze_video(path, *, trace=None, samples=100, cadence_windows=12,
     audio = analyze_audio(path, progress=audio_progress)
     if scan_progress is not None:
         scan_progress("Analysis complete", 1)
-    return VideoAnalysis(crop, cadence, frames, windows_count, sar, extra_windows, fps, audio,
+    return VideoAnalysis(crop, cadence, frames, windows_count, sar, extra_windows, source_fps, audio,
                          cadence_replaced_windows=replaced_windows)
 
 
@@ -170,15 +171,17 @@ class VideoParameters:
         return ("-vf", ",".join(self.filters)) if self.filters else ()
 
 
+def _field_rate_label(source_fps):
+    if source_fps and source_fps > 0:
+        return f"{source_fps * 2:.3f}".rstrip("0").rstrip(".") + "p"
+    return None
+
+
 def customer_output_path(source: Path, video: VideoParameters,
                          source_fps: float | None = None, *, mkv: bool = False) -> Path:
     suffix = "_CUSTOMER"
     if video.doubles_frame_rate:
-        if source_fps and source_fps > 0:
-            rate = f"{source_fps * 2:.3f}".rstrip("0").rstrip(".")
-            suffix += f"_{rate}p"
-        else:
-            suffix += "_field_rate"
+        suffix += "_" + (_field_rate_label(source_fps) or "field_rate")
     return source.with_name(source.stem + suffix + (".mkv" if mkv else ".mp4"))
 
 
@@ -196,6 +199,9 @@ def build_encode_command(source: Path, output: Path, video: VideoParameters, *,
     mux = ("-movflags", "+faststart") if output.suffix.lower() == ".mp4" else ()
     aspect = ("-aspect", display_aspect) if display_aspect else ()
     codec, profile = ("hevc_nvenc", "main") if hevc else ("h264_nvenc", "high")
+    # Field timestamps can fall between source ticks. Keep them through NVENC
+    # instead of letting its default rate grid round, drop or duplicate fields.
+    timing = ("-fps_mode:v", "passthrough", "-enc_time_base:v", "filter") if video.doubles_frame_rate else ()
     quality = cq if cq is not None else (25 if hevc else 23)
     if not 1 <= quality <= 51:
         raise ValueError("CQ must be between 1 and 51.")
@@ -212,7 +218,7 @@ def build_encode_command(source: Path, output: Path, video: VideoParameters, *,
     }[audio.action]
     return (
         "ffmpeg", "-hide_banner", "-n", "-i", str(source),
-        "-map", "0:v:0", *audio_map, *video.args,
+        "-map", "0:v:0", *audio_map, *video.args, *timing,
         "-c:v", codec, "-preset", "p7", "-tune", "hq", "-rc", "vbr",
         "-cq", str(quality), "-b:v", "0", "-profile:v", profile, *aspect,
         *audio_args, *mux, str(output),
@@ -270,7 +276,7 @@ def build_video_parameters(
         "fieldmatch_bff": (("fieldmatch=order=bff:combmatch=full", residual_deinterlace),
                            fieldmatch_note),
         "deinterlace": (("bwdif=mode=send_field:parity=auto:deint=all",),
-                        "Output one frame per field (50p from 25 interlaced frames/s)."),
+                        "Output one frame per field."),
         "detelecine": (("fieldmatch=order=auto:combmatch=full",
                         residual_deinterlace,
                         "decimate=cycle=5"),
@@ -381,7 +387,10 @@ def plan_delivery(source: Path, evidence: VideoAnalysis, *, output: Path | None 
                                    audio=evidence.audio, cq=cq)
     aspect_note = (f"Display aspect set to {display_aspect} without resizing." if display_aspect else
                    "Preserve source pixel aspect ratio. No display aspect override is applied.")
-    explanations = [video.note, audio_summary(evidence.audio), suggestion_note, aspect_note]
+    note = video.note
+    if video.doubles_frame_rate and (label := _field_rate_label(evidence.source_fps)):
+        note += f" Expected output {label} from {evidence.source_fps:.3f} interlaced frames/s."
+    explanations = [note, audio_summary(evidence.audio), suggestion_note, aspect_note]
     if command:
         preset = f"{'H.265' if hevc else 'H.264'} NVENC CQ {command[command.index('-cq') + 1]}"
         explanations += [

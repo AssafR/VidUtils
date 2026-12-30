@@ -2,6 +2,7 @@
 
 import csv
 from contextlib import contextmanager
+from itertools import islice
 from pathlib import Path
 import random
 
@@ -93,6 +94,37 @@ def _window_starts(total, count, length, seed, exclude=()):
                     break
                 offset -= hi - lo + 1
     return starts
+
+
+def presentation_fps(path, nominal):
+    """Check the playback rate separately from the grid OpenCV uses for frame seeks."""
+    if not nominal or nominal <= 0:
+        return nominal
+    try:
+        with av.open(str(path)) as container:
+            stream = container.streams.video[0]
+            rate = stream.guessed_rate
+            if not rate or rate <= 0 or float(rate) == nominal:
+                return nominal
+            # MKV average_rate can be skewed by a very short opening interval.
+            # Require supporting decoded PTS before using FFmpeg's alternate rate.
+            times = [float(frame.pts * frame.time_base)
+                     for frame in islice(container.decode(stream), 91)
+                     if frame.pts is not None and frame.time_base]
+    except (OSError, av.error.FFmpegError, IndexError):
+        return nominal
+    if len(times) < 12:
+        return nominal
+    deltas = np.diff(times)
+    # Allow for millisecond quantization. Ignore isolated switches/dropouts.
+    typical = np.median(deltas)
+    steady = deltas[np.abs(deltas - typical) <= .00101]
+    if len(steady) * 5 < len(deltas) * 4:
+        return nominal
+    interval = float(steady.mean())
+    if abs(interval * float(rate) - 1) < .005 and abs(interval * nominal - 1) > .005:
+        return float(rate)
+    return nominal
 
 
 def sample_luma_windows(path, *, count=12, length=51, seed=0, exclude=(), progress=None):

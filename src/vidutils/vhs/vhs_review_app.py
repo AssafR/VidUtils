@@ -271,7 +271,7 @@ class ReviewApp:
                 "The command updates immediately using the existing analysis.\n\n"
                 "Choose Keep frames as-is if moving scenes show no combing. "
                 "Choose Deinterlace · one frame per field if you’ve verified field-rate motion "
-                "and want the same 50p treatment as the customer batch script for a 25 fps input."
+                "and want twice the input picture rate (50p from 25 fps or 59.94p from 29.97 fps)."
             )
         except ValueError as exc:
             summary = f"Crop alignment unavailable: {exc}"

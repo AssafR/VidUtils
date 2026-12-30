@@ -1,11 +1,30 @@
 import pytest
+from contextlib import nullcontext
+from fractions import Fraction
 from pathlib import Path
+from types import SimpleNamespace
 
 from vidutils.vhs.pal_cadence_probe import (
     _window_starts, measure_field_window, measure_sampled_windows, sample_luma_windows,
-    synthetic_frames, write_trace,
+    presentation_fps, synthetic_frames, write_trace,
 )
 from vidutils.vhs.summarize_cadence_trace import summarize
+
+
+@pytest.mark.parametrize("nominal,guessed,measured,expected", [
+    (31, Fraction(30000, 1001), Fraction(30000, 1001), Fraction(30000, 1001)),
+    (31, Fraction(30000, 1001), Fraction(31), Fraction(31)),
+    (25, Fraction(50), Fraction(25), Fraction(25)),
+    (31, Fraction(30000, 1001), None, Fraction(31)),
+])
+def test_presentation_rate_requires_timestamp_support(monkeypatch, nominal, guessed, measured, expected):
+    stream = SimpleNamespace(guessed_rate=guessed)
+    # Tape 28's NTSC segment opens at 0, 2, 35, 68, 102 ms.
+    times = [0] + [2 + round(i * 1000 / measured) if measured else 0 for i in range(90)]
+    frames = [SimpleNamespace(pts=t, time_base=Fraction(1, 1000)) for t in times]
+    container = SimpleNamespace(streams=SimpleNamespace(video=[stream]), decode=lambda _: iter(frames))
+    monkeypatch.setattr("vidutils.vhs.pal_cadence_probe.av.open", lambda _: nullcontext(container))
+    assert presentation_fps("capture.mkv", nominal) == pytest.approx(float(expected))
 
 
 def test_extra_windows_avoid_prior_windows():

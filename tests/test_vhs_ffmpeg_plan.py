@@ -42,6 +42,7 @@ def test_customer_command_keeps_source_safe_and_quotes_powershell_paths():
     output = Path("Assaf's capture_CUSTOMER.mp4")
     args = build_encode_command(source, output, result)
     assert "-n" in args and "-r" not in args and "-aspect" not in args
+    assert "-fps_mode:v" not in args and "-enc_time_base:v" not in args
     assert "+faststart" in args and args[-1] == str(output)
     assert "'Assaf''s capture.mkv'" in format_powershell_command(args)
     with pytest.raises(ValueError, match="output must differ"):
@@ -140,6 +141,19 @@ def test_letterboxed_mkv_suggests_aspect_but_only_applies_selection(selected, ta
         assert preview[preview.index("-vf") + 1].endswith("setdar=" + tag.replace(":", "/"))
     else:
         assert "-aspect" not in plan.command
+
+
+def test_ntsc_field_rate_matches_customer_filename_and_explanation():
+    edges = {side: EdgeAnalysis(0, 0, (), None, None, 0, "clean", None)
+             for side in ("left", "right", "top", "bottom")}
+    evidence = VideoAnalysis(CropAnalysis(720, 480, edges),
+                             recommendation(list(range(40))), 51, 1, None, source_fps=30000 / 1001)
+    plan = plan_delivery(Path("Tape.mkv"), evidence, treatment="deinterlace", mkv=True)
+    assert plan.output.name == "Tape_CUSTOMER_59.94p.mkv"
+    assert "59.94p" in plan.explanations[0]
+    assert plan.command[plan.command.index("-fps_mode:v") + 1] == "passthrough"
+    assert plan.command[plan.command.index("-enc_time_base:v") + 1] == "filter"
+    assert "-r" not in plan.command
 
 
 def test_inconclusive_cadence_expands_sample_once(monkeypatch):
