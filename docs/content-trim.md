@@ -2,8 +2,7 @@
 
 Tooling to find and remove uninformative padding at the beginning or end of a
 video, including blue screens, black frames, and high-entropy static ("snow").
-The default trim copies streams. Optional resolution splitting encodes lossless
-parts when the retained video changes size.
+Both ordinary trimming and resolution-based splitting copy the compressed video.
 
 ## `trim_padding.py`
 
@@ -24,7 +23,7 @@ retained for keyframe alignment counts as part of the clip.
   `Tape 28_trimmed_002_720x480_NTSC.mkv` and `Tape 28_trimmed_003_720x576_PAL.mkv`.
   For 704- and 720-pixel widths, PAL marks 576 lines and NTSC marks 480 lines.
   The labels describe dimensions only. Other sizes end with the exact dimensions.
-  Every run is kept. Only the numbered parts are published for a mixed clip.
+  Every run is checked for a usable keyframe. Only the numbered parts are published for a mixed clip.
 * `-o edited.mkv` sets the single output or the stem for the numbered parts.
   Inspection clips keep their usual names. Dry run prints the policy and skips
   staging and resolution detection.
@@ -35,12 +34,39 @@ This decodes the file and lists each run in order. A single run means the
 trim utility would keep one unnumbered file. A return to an earlier size
 always starts a new numbered part, even after a one-picture change.
 
-Allow temporary disk space for the stream copy and, for mixed footage, all
-lossless parts. Mixed footage uses the [VHS splitter](../README.md#split-a-recording-at-every-resolution-change)
-with FFV1 video and the first audio track as PCM. Other tracks and chapters
-are omitted. Review timing and pixel aspect warnings before processing each part.
+Allow temporary space for the stream copy and the numbered parts. Mixed
+recordings use the [VHS splitter](../README.md#split-a-recording-at-every-resolution-change).
+It copies compressed video starting at the first usable keyframe in each run.
+Any pictures before that keyframe are omitted along with their audio. A run
+without a usable keyframe leaves a gap in the numbering. The commands list
+skips and return 1 for review. Both video and the first audio
+track are stream-copied. Other tracks and chapters are omitted from split parts.
 Use a fresh stem when changing cuts. Overwrite applies to matching destinations
 and leaves older, differently named outputs in place.
+
+### Damaged captures
+
+Both commands use the [same decoder and damage reporting](../README.md#split-a-recording-at-every-resolution-change).
+When a video packet fails, the next decoded picture determines whether the
+size changed. Review the flagged cuts. If the scan and split produce different
+boundaries, trimming stops before publishing the numbered files.
+
+For the proposed option to cut out severe video damage and the matching
+audio, see [Remove a damaged interval from both tracks](../README.md#future-option-remove-a-damaged-interval-from-both-tracks).
+Current trimming and splitting keep the original timeline through internal dropouts.
+
+Mixed clips use [packet-level audio repair](../README.md#audio-timing-and-damaged-packets).
+A verified dropout can reuse the last good MP2, AAC or AC-3 packet. The next
+good packet keeps its timestamp. PCM can be cut at individual sample boundaries.
+If the audio clock resets, video continues with a warning identifying the last
+usable audio. A single-size trim keeps the intact stream copy and only scans video.
+If FFmpeg rejects invalid data during staging, the command retries once with
+`+discardcorrupt` to drop flagged packets, keeping `-c copy` for all streams.
+A successful retry returns 1 for review.
+
+With `--split-on-resolution-change`, exit 1 means the files were written with
+decoding damage or skipped pictures. Exit 2 indicates an operation failed. Check the printed paths
+before rerunning, especially if an inspection clip failed after publication.
 
 ```
 uv run trim-padding tests\data\trailing-keyframe-overlap.mkv --dry-run

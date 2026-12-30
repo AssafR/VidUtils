@@ -1,9 +1,26 @@
+import shutil
+import subprocess
 import wave
 
+import av
 import numpy as np
 import pytest
 
 from vidutils.audio.audio_channel_analysis import AudioAnalysis, _bleed_consensus, analyze_audio
+from vidutils.vhs.vhs_ffmpeg_plan import VideoParameters, build_encode_command
+
+
+def test_channel_switch_before_first_midpoint_keeps_both_sides(tmp_path):
+    rate = 8000
+    samples = np.zeros((rate * 40, 2), dtype="<i2")
+    noise = np.random.default_rng(34).integers(-5000, 5000, size=len(samples))
+    samples[:rate, 0] = noise[:rate]
+    samples[rate:, 1] = noise[rate:]
+    path = tmp_path / "switch.wav"
+    with wave.open(str(path), "wb") as output:
+        output.setparams((2, 2, rate, 0, "NONE", ""))
+        output.writeframes(samples.tobytes())
+    assert analyze_audio(path).result == "separate"
 
 
 def test_dominant_channel_fallback_still_requires_copy_evidence_and_no_reversal():
@@ -15,7 +32,48 @@ def test_dominant_channel_fallback_still_requires_copy_evidence_and_no_reversal(
     assert _bleed_consensus(votes, True, channel_levels=levels) is None
     assert _bleed_consensus(votes, False, channel_levels=levels[:-1] + [(0, False)]) is None
     assert _bleed_consensus(votes, False, channel_levels=levels[1:] + [(1, False)]) is None
-from vidutils.vhs.vhs_ffmpeg_plan import VideoParameters, build_encode_command
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_ffmpeg_handles_unflagged_aac_and_rejects_empty_tracks(tmp_path, empty):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("Requires FFmpeg")
+    source = tmp_path / "legacy.mkv"
+    output = tmp_path / "delivery.mkv"
+    with av.open(str(source), "w") as mux:
+        video = mux.add_stream("ffv1", rate=25)
+        video.width, video.height = 64, 48
+        sound = mux.add_stream("aac", rate=48000, layout="stereo")
+        for i in range(25):
+            frame = av.VideoFrame.from_ndarray(np.zeros((48, 64, 3), np.uint8), format="rgb24")
+            frame.pts = i
+            for packet in video.encode(frame):
+                mux.mux(packet)
+        for packet in video.encode(None):
+            mux.mux(packet)
+        if not empty:
+            noise = np.random.default_rng(34).normal(0, .1, (2, 48000)).astype("float32")
+            block = av.AudioFrame.from_ndarray(noise, format="fltp", layout="stereo")
+            block.sample_rate = 48000
+            block.pts = 0
+            for packet in [*sound.encode(block), *sound.encode(None)]:
+                packet.is_keyframe = False
+                mux.mux(packet)
+    with av.open(str(source)) as media:
+        original = [p for p in media.demux(audio=0) if p.size]
+        assert bool(original) == (not empty)
+        assert all(not p.is_keyframe for p in original)
+    command = list(build_encode_command(source, output, VideoParameters(("setfield=prog",), ""),
+                                        audio=AudioAnalysis("aac", 2, "separate")))
+    # Exercise the shared delivery plan on CPU-only test machines.
+    command[command.index("-c:v"):command.index("-c:a")] = ["-c:v", "ffv1"]
+    result = subprocess.run(command, capture_output=True, timeout=20)
+    if empty:
+        assert result.returncode != 0
+    else:
+        assert result.returncode == 0, result.stderr
+        with av.open(str(output)) as media:
+            assert [bytes(p) for p in media.demux(audio=0) if p.size] == [bytes(p) for p in original]
 
 
 def test_bleed_majority_accepts_uncertainty_but_not_conflicting_audio():
@@ -105,7 +163,9 @@ def test_classifies_sampled_pcm_audio(tmp_path, kind, result):
 def test_audio_delivery_arguments(tmp_path, audio, encoder, normalize):
     command = build_encode_command(tmp_path / "input.mkv", tmp_path / "out.mkv",
                                    VideoParameters(("setfield=prog",), ""), audio=audio)
-    assert ("0:a:0?" in command) == (encoder is not None)
+    assert ("0:a:0" in command) == (encoder is not None)
+    assert command[command.index("-abort_on") + 1] == "empty_output_stream"
+    assert ("-copyinkf:a" in command) == (encoder == "copy")
     assert ("-af" in command) == normalize
     assert ("-ac:a" in command) == normalize
     if encoder:

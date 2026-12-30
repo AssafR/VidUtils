@@ -111,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--split-on-resolution-change", action="store_true",
-        help="Check the trimmed MKV and write numbered lossless parts only if dimensions change",
+        help="Check the trimmed MKV and stream-copy numbered video parts only if dimensions change",
     )
     parser.add_argument(
         "--overwrite", action="store_true", help="Overwrite all output files"
@@ -288,13 +288,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         return 0
 
+    status = 0
+    failure = 2 if args.split_on_resolution_change else 1
     try:
         staging = TemporaryDirectory(dir=output.parent) if args.split_on_resolution_change else nullcontext()
         with staging as directory:
             trimmed = Path(directory) / "trim.mkv" if directory else output
-            result = trim_padding._run_ffmpeg([*command[:-1], str(trimmed)])
+            if args.split_on_resolution_change:
+                result, retried = trim_padding.stage_trim(command, trimmed)
+                if retried:
+                    status = 1
+            else:
+                result = trim_padding._run_ffmpeg(command)
             if result != 0:
-                return result
+                return failure if args.split_on_resolution_change else result
             out_first, out_last = trim_padding.video_pts_span(trimmed)
             # Output times are shifted to start near 0. Check coverage before splitting.
             if out_last - out_first < last_time - first_time - 1e-3:
@@ -305,9 +312,12 @@ def main(argv: list[str] | None = None) -> int:
                     "cut is wrong.",
                     file=sys.stderr,
                 )
-                return 1
+                return failure
             if args.split_on_resolution_change:
-                trim_padding.publish_trimmed(trimmed, output, overwrite=args.overwrite, source=video)
+                from vidutils.cli.vhs_segment import report_segments
+
+                parts = trim_padding.publish_trimmed(trimmed, output, overwrite=args.overwrite, source=video)
+                status = max(status, report_segments(parts))
             else:
                 print(
                     f"* Wrote {output} "
@@ -320,12 +330,12 @@ def main(argv: list[str] | None = None) -> int:
                     f"** ERROR: failed to write inspection clip {inspection_path}",
                     file=sys.stderr,
                 )
-                return inspection_result
+                return failure if args.split_on_resolution_change else inspection_result
             print(f"** Wrote inspection clip {inspection_path}")
-        return 0
+        return status
     except (OSError, ValueError, av.error.FFmpegError) as exc:
         print(f"* ERROR: {exc}", file=sys.stderr)
-        return 1
+        return failure
     finally:
         print(f"* {report}")
 

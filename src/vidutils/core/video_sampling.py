@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from math import isfinite
 from pathlib import Path
+import warnings
 
 import av
 import numpy as np
@@ -43,13 +44,28 @@ def _presentation_time(frame, time_base, origin):
     return frame.pts * (frame.time_base or time_base) - origin * time_base
 
 
-def iter_video_frames(container, stream, *, on_error):
-    """Decode in presentation order, including untimed pictures and the drain packet."""
+def iter_decoded_frames(container, stream, *, on_error, on_packet=None):
+    """Decode one stream in presentation order, including the drain packet."""
     for packet in container.demux(stream):
+        if on_packet is not None and packet.size:
+            on_packet(packet)
         try:
             yield from packet.decode()
         except av.error.InvalidDataError as exc:
+            packet.is_corrupt = True
             on_error(packet.pts, exc)
+
+
+iter_video_frames = iter_decoded_frames
+
+
+def iter_probe_frames(container, stream):
+    """Continue past rejected packets when sampling the edges of a capture."""
+    def warn(pts, error):
+        warnings.warn(f"Skipped invalid video packet at PTS {pts} during trim detection: {error}",
+                      RuntimeWarning, stacklevel=2)
+
+    yield from iter_decoded_frames(container, stream, on_error=warn)
 
 
 def read_video_window(container, stream, start, count, *, lead_in=2, retry_lead_in=5,

@@ -108,19 +108,36 @@ def presentation_fps(path, nominal):
                 return nominal
             # MKV average_rate can be skewed by a very short opening interval.
             # Require supporting decoded PTS before using FFmpeg's alternate rate.
-            times = [float(frame.pts * frame.time_base)
-                     for frame in islice(container.decode(stream), 91)
-                     if frame.pts is not None and frame.time_base]
+            sample = [(frame.pts * frame.time_base, frame.time_base)
+                      for frame in islice(container.decode(stream), 91)
+                      if frame.pts is not None and frame.time_base]
     except (OSError, av.error.FFmpegError, IndexError):
         return nominal
-    if len(times) < 12:
+    if len(sample) < 12:
         return nominal
+    times = np.array([float(t - sample[0][0]) for t, _ in sample])
     deltas = np.diff(times)
     # Allow for millisecond quantization. Ignore isolated switches/dropouts.
     typical = np.median(deltas)
-    steady = deltas[np.abs(deltas - typical) <= .00101]
+    keep = np.abs(deltas - typical) <= .00101
+    steady = deltas[keep]
     if len(steady) * 5 < len(deltas) * 4:
         return nominal
+    # A container average can be slightly off even on an exact frame clock.
+    # Require every retained interval to agree, allowing only float roundoff.
+    if np.allclose(steady, 1 / float(rate), rtol=0, atol=1e-9):
+        return float(rate)
+    # A millisecond clock rounds NTSC intervals to 33 or 34 ms. Over a
+    # continuous run the rounding error stays within one tick, whereas an
+    # incorrect rate drifts. Start a fresh clock after each discontinuity.
+    longest = max(np.split(times, np.flatnonzero(~keep) + 1), key=len)
+    if len(longest) >= 12:
+        tick = float(max(base for _, base in sample))
+        indices = np.arange(len(longest))
+        guessed_drift = np.ptp(longest - indices / float(rate))
+        nominal_drift = np.ptp(longest - indices / nominal)
+        if guessed_drift <= tick + 1e-9 < nominal_drift:
+            return float(rate)
     interval = float(steady.mean())
     if abs(interval * float(rate) - 1) < .005 and abs(interval * nominal - 1) > .005:
         return float(rate)

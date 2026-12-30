@@ -41,14 +41,25 @@ or an interlace flag alone cannot establish picture rate.
    rate is `1 / T`. Average the intervals before taking the reciprocal.
 4. For each candidate rate `f`, compute `abs(T × f − 1)`. This measures how
    far the observed interval is from the interval that rate predicts.
-   Switch to the guessed rate only if its error is **below 0.5%** and the
-   nominal rate's error is **above 0.5%**. At exactly 0.5%, keep the nominal
-   rate. Use the supported rate itself, preserving values like `30000/1001`.
+   If **every retained interval** matches the guessed rate's period within
+   one nanosecond (to allow for floating-point rounding), use that rate even
+   for a small disagreement.
+5. For rounded timestamps, take the longest continuous stretch between
+   rejected intervals. With at least 12 pictures, compare each timestamp
+   with its predicted time at each candidate rate. Compute the spread
+   (maximum minus minimum) of those differences so the starting offset
+   cancels out. Prefer the guessed rate if its spread fits within one
+   timestamp tick and the nominal rate's spread exceeds one tick.
+6. Otherwise switch only if the guessed rate's mean interval error is
+   **below 0.5%** and the nominal rate's error is **above 0.5%**.
+   Use the supported rate itself, preserving values like `30000/1001`.
 
 The planner keeps the nominal rate if the probe fails, the alternative is
 missing, the sample is too short or irregular, or neither candidate clearly
-wins. This conservative check distinguishes 31 from 29.97. It generally
-cannot distinguish 30 from 29.97 because both can be inside the tolerance.
+wins. For example, over 90 intervals, 30 fps predicts 3.000 seconds while
+`30000/1001` predicts 3.003 seconds. A millisecond clock can distinguish
+those two rates even when the individual intervals alternate between
+33 and 34 ms. A shorter sample may fit both rates.
 If the nominal rate is unavailable, the planner leaves it unknown. Supplying
 an existing cadence trace bypasses rate sampling and gives the generic
 `_field_rate` suffix for one-frame-per-field output.
@@ -56,6 +67,14 @@ an existing cadence trace bypasses rate sampling and gives the generic
 This is a short check of the opening. Matching metadata can still be wrong,
 and a tape can change cadence later. Check several sections of a mixed or
 damaged recording, preferably after splitting it into stable runs.
+
+## Worked example: 25.000901 fps in the MP4, 25 fps on the clock
+
+On Tape 05, OpenCV reported `693350/27733` fps. Doubling that average gave
+the filename suffix `50.002p`. FFmpeg estimated 25 fps and all 90 opening
+intervals measured exactly 3,600 ticks on a 90,000 Hz clock (40 ms).
+The planner therefore uses 25 fps and names the field-rate output
+`_CUSTOMER_50p.mkv`.
 
 ## Worked example: 31 fps in the header, 29.97 fps on the clock
 

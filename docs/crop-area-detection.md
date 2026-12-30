@@ -55,6 +55,10 @@ Silent or unreadable samples cannot establish dual-mono.
 
 If at least three audible windows all have the same active channel and
 the other stays near the noise floor, delivery selects the active channel.
+Before dropping a channel, the planner checks the opening and closing
+1.5 seconds when the initial samples leave room at both ends. A switch
+from left to right on cassette 34 NTSC happens before the first midpoint
+sample. Both channels carry program audio at different times.
 The quieter channel must stay below -60 dBFS RMS, at least 30 dB below
 the active channel, and below about -46 dBFS peak in those windows.
 
@@ -121,6 +125,10 @@ current classifier preserves both channels in that case.
 Confirmed mono uses the existing loudness normalization and one-channel AAC
 at 80 kb/s. Otherwise the planner copies existing AAC or encodes to AAC
 without downmixing. Files without an audio stream are delivered video-only.
+The planner requires a detected audio track in the FFmpeg mapping. AAC
+stream copy includes leading packets without keyframe flags
+(`-copyinkf:a`) for older split files. `-abort_on empty_output_stream`
+makes FFmpeg report failure if any mapped output stream gets zero packets.
 The command explanation reports the decision and the audible-window count.
 
 ## Command-line conversion

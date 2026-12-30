@@ -205,19 +205,20 @@ def build_encode_command(source: Path, output: Path, video: VideoParameters, *,
     quality = cq if cq is not None else (25 if hevc else 23)
     if not 1 <= quality <= 51:
         raise ValueError("CQ must be between 1 and 51.")
-    audio_map = ("-map", "0:a:0?") if audio.action != "none" else ()
+    audio_map = ("-map", "0:a:0") if audio.action != "none" else ()
     loudnorm = "loudnorm=I=-16:TP=-1.5:LRA=11:dual_mono=true"
     mono_encode = ("-c:a", "aac", "-ac:a", "1", "-b:a", "80k", "-ar", "48000")
     audio_args = {
         "none": (),
-        "copy": ("-c:a", "copy"),
+        # Older split MKVs may have no AAC packets marked as keyframes.
+        "copy": ("-c:a", "copy", "-copyinkf:a"),
         "aac": ("-c:a", "aac", "-b:a", f"{max(192, 96 * (audio.channels or 2))}k"),
         "mono": ("-af", f"aformat=channel_layouts=mono,{loudnorm}", *mono_encode),
         "mono_left": ("-af", f"pan=mono|c0=c0,{loudnorm}", *mono_encode),
         "mono_right": ("-af", f"pan=mono|c0=c1,{loudnorm}", *mono_encode),
     }[audio.action]
     return (
-        "ffmpeg", "-hide_banner", "-n", "-i", str(source),
+        "ffmpeg", "-hide_banner", "-n", "-abort_on", "empty_output_stream", "-i", str(source),
         "-map", "0:v:0", *audio_map, *video.args, *timing,
         "-c:v", codec, "-preset", "p7", "-tune", "hq", "-rc", "vbr",
         "-cq", str(quality), "-b:v", "0", "-profile:v", profile, *aspect,
@@ -242,7 +243,7 @@ def build_preview_command(encode: tuple[str, ...]) -> tuple[str, ...]:
     if "-aspect" in encode:
         ratio = encode[encode.index("-aspect") + 1].replace(":", "/")
         filters += f",setdar={ratio}"
-    audio = ("-ast", "a:0") if "0:a:0?" in encode else ("-an",)
+    audio = ("-ast", "a:0") if "0:a:0" in encode else ("-an",)
     if "-af" in encode:
         audio += ("-af", encode[encode.index("-af") + 1])
     return ("ffplay", "-hide_banner", "-autoexit", "-sn", "-vst", "v:0",

@@ -96,7 +96,12 @@ def read_stereo_window(container, stream, start, length):
         return [], None
     origin = (stream.start_time or 0) * time_base
     target = origin + start
-    container.seek(int(target / time_base), stream=stream, backward=True)
+    # Matroska usually indexes the video. Older splits can also lack every
+    # audio key flag, making audio-only seeking fail even with valid samples.
+    if container.streams.video:
+        container.seek(int(target * av.time_base), backward=True)
+    else:
+        container.seek(int(target / time_base), stream=stream, backward=True)
     blocks = []
     sample_rate = None
     for index, frame in enumerate(container.decode(stream)):
@@ -194,7 +199,7 @@ def _bleed_consensus(votes, conflicting_audio, *, channel_levels=()):
 
 
 def analyze_audio(path, *, progress=None) -> AudioAnalysis:
-    """Inspect metadata and up to 32 short stereo windows across the file."""
+    """Inspect stereo windows across the file, including edges before dropping a channel."""
     codec = None
     channels = None
     try:
@@ -248,6 +253,12 @@ def analyze_audio(path, *, progress=None) -> AudioAnalysis:
                 read_window(slot * segment + (segment - length) / 2)
                 if progress is not None:
                     progress(slot + 1, max_windows)
+            # Long captures can change active sides before the first midpoint
+            # sample. Check both ends before discarding a seemingly silent side.
+            if (segment > length and len(active_channels) >= 3 and active_channels[0] is not None
+                    and all(channel == active_channels[0] for channel in active_channels)):
+                read_window(Fraction(0))
+                read_window(duration - length)
             positive = sum(vote is not None and vote[2] for vote in bleed_windows)
             if (0 < positive < len(bleed_windows) and not conflicting_audio
                     and segment >= 4 * length):

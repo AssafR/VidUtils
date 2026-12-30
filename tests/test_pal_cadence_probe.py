@@ -12,6 +12,14 @@ from vidutils.vhs.summarize_cadence_trace import summarize
 
 
 @pytest.mark.parametrize("nominal,guessed,measured,expected", [
+    (693350 / 27733, Fraction(25), Fraction(25), Fraction(25)),
+    (25, Fraction(693350, 27733), Fraction(25), Fraction(25)),
+    (29.971, Fraction(30000, 1001), Fraction(30000, 1001), Fraction(30000, 1001)),
+    (30, Fraction(30000, 1001), Fraction(30000, 1001), Fraction(30000, 1001)),
+    (30000 / 1001, Fraction(30), Fraction(30), Fraction(30)),
+    (30, Fraction(30000, 1001), Fraction(30), Fraction(30)),
+    (29.97, Fraction(30), Fraction(2997, 100), Fraction(2997, 100)),
+    (30000 / 1001, Fraction(30), Fraction(30000, 1001), Fraction(30000, 1001)),
     (31, Fraction(30000, 1001), Fraction(30000, 1001), Fraction(30000, 1001)),
     (31, Fraction(30000, 1001), Fraction(31), Fraction(31)),
     (25, Fraction(50), Fraction(25), Fraction(25)),

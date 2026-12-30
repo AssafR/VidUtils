@@ -5,6 +5,7 @@ import cv2
 import numpy as np
 from PIL import Image
 from tqdm import tqdm
+from vidutils.core.video_sampling import iter_probe_frames
 from vidutils.core.utils import WindowClosed, WindowManager, get_frames_estimate
 from vidutils.core.vidfile_iterator import (FileFrameIterator, iterate_frames_from_packet_stream,
                               stream_frames_from_packet, decode_packet_to_frames,
@@ -522,7 +523,7 @@ def find_last_dissimilar_frame(
         def frame_at(index: int) -> np.ndarray | None:
             target_pts = start_pts + round(index / rate / time_base)
             container.seek(target_pts, backward=True, any_frame=False, stream=stream)
-            for frame in container.decode(stream):
+            for frame in iter_probe_frames(container, stream):
                 if frame.pts is not None and frame.pts >= target_pts - 1:
                     return frame.to_ndarray(format="bgr24")
             return None
@@ -606,7 +607,7 @@ def find_last_dissimilar_frame_time(
 
         def frame_from(target_pts: int):
             container.seek(target_pts, backward=True, any_frame=False, stream=stream)
-            for frame in container.decode(stream):
+            for frame in iter_probe_frames(container, stream):
                 if frame.pts is not None and frame.pts >= target_pts:
                     return frame.pts, frame.to_ndarray(format="bgr24")
             return None, None
@@ -647,7 +648,7 @@ def find_last_dissimilar_frame_time(
             for margin_s in (1, 2, 4, 8, 16, 32, 64):
                 target = max(lo, round((stream_end_s - margin_s) / time_base))
                 container.seek(target, backward=True, any_frame=False, stream=stream)
-                for frame in container.decode(stream):
+                for frame in iter_probe_frames(container, stream):
                     if frame.pts is not None:
                         last_pts, last_image = frame.pts, frame.to_ndarray(format="bgr24")
                 if last_image is not None or target == lo:

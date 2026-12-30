@@ -47,6 +47,7 @@ from pathlib import Path
 
 import numpy as np
 
+from vidutils.core.video_sampling import iter_probe_frames
 from vidutils.core.time_utils import format_hms, format_time_difference
 
 DEFAULT_BLUE_THRESHOLD = 0.1
@@ -208,7 +209,7 @@ def calculate_removable_window_distance(
                 (max(0.0, start_s - sample_interval) + origin) / time_base
             )
             container.seek(target_pts, backward=True, any_frame=False, stream=stream)
-        for frame in container.decode(stream):
+        for frame in iter_probe_frames(container, stream):
             if frame.pts is None:
                 continue
             frame_time = frame.pts * time_base - origin
@@ -296,7 +297,7 @@ def find_first_sustained_informative_frame(
             desc="* Scanning for sustained leading content",
             unit=" frames",
         ) as progress:
-            for frame_no, frame in enumerate(container.decode(stream)):
+            for frame_no, frame in enumerate(iter_probe_frames(container, stream)):
                 progress.update(1)
                 if frame.pts is None:
                     continue
@@ -601,40 +602,59 @@ def _run_ffmpeg(command: list[str]) -> int:
         print("\n\n", flush=True)
 
 
-def publish_trimmed(staged: Path, output: Path, *, overwrite: bool, source: Path) -> list[Path]:
+def stage_trim(command: list[str], staged: Path) -> tuple[int, bool]:
+    """Retry rejected transport streams by dropping flagged packets while copying both streams."""
+    copy = [*command[:-1], str(staged)]
+    status = _run_ffmpeg(copy)
+    # FFmpeg returns AVERROR_INVALIDDATA (signed or unsigned on Windows,
+    # low byte on POSIX). Only retry our private staged file, never a user path.
+    invalid = -int.from_bytes(b"INDA", "little")
+    if status not in (invalid, invalid & 0xffffffff, invalid & 0xff):
+        return status, False
+    print("* Invalid input during staging. Retrying stream copy with corrupt packets discarded.")
+    retry = ["-y" if arg == "-n" else arg for arg in copy[:-1]]
+    retry[retry.index("-fflags") + 1] += "+discardcorrupt"
+    return _run_ffmpeg([*retry, str(staged)]), True
+
+
+def publish_trimmed(staged: Path, output: Path, *, overwrite: bool, source: Path) -> dict:
     """Publish a staged stream copy intact or split its decoded resolution runs."""
     from vidutils.core.path_utils import publish_file
     from vidutils.vhs import mixed_video
 
-    def boundaries(report):
-        if report["decode_errors"]:
-            raise ValueError(f"Could not verify all cuts. {report['first_error']}")
-        return [(r.start, r.end, r.width, r.height) for r in report["segments"]]
-
-    plan = mixed_video.scan(staged, output_dir=output.parent, prefix=output.stem)
-    expected = boundaries(plan)
-    if not expected:
+    plan = mixed_video.scan(staged, output_dir=output.parent, prefix=output.stem, progress=True)
+    runs = plan["segments"]
+    if not runs:
         raise ValueError("No pictures decoded in the trimmed video")
-    paths = [output] if len(expected) == 1 else [Path(run.path) for run in plan["segments"]]
-    for path in paths:
+    for run in runs:
+        path = output if len(runs) == 1 else Path(run.path)
+        if len(runs) > 1 and run.copy_start_seconds is None:
+            continue
         if path.resolve() == source.resolve():
             raise ValueError(f"Part would replace the original video at {path}")
         if path.is_dir() or (path.exists() and not overwrite):
             raise FileExistsError(str(path))
 
     report = plan
-    if len(expected) > 1:
-        report = mixed_video.split(staged, output_dir=staged.parent, prefix=output.stem)
-        if boundaries(report) != expected:
-            raise ValueError("Resolution boundaries changed between scan and split")
+    if len(runs) > 1:
+        report = mixed_video.split(staged, output_dir=staged.parent, prefix=output.stem, progress=True)
+        mixed_video.verify_plan(plan, report)
 
-    for path, run in zip(paths, report["segments"], strict=True):
-        part = staged if len(expected) == 1 else Path(run.path)
+    for run in report["segments"]:
+        if len(runs) == 1:
+            part, path = staged, output
+            run.skipped_frames = 0
+            run.copy_start_seconds = run.start_seconds
+        else:
+            part = Path(run.path)
+            path = output.parent / part.name
+            if not run.written:
+                run.path = str(path)
+                continue
         publish_file(part, path, overwrite=overwrite)
-        print(f"* Wrote {path} ({run.frames} frames, {run.width}x{run.height})")
-        for warning in run.warnings:
-            print(f"* Warning: {warning}")
-    return paths
+        run.path = str(path)
+        run.written = True
+    return report
 
 
 def build_inspection_clip_commands(
@@ -722,7 +742,7 @@ def scan_signal_types(
             target_pts = round((start_s + origin) / time_base)
             container.seek(target_pts, backward=True, any_frame=False, stream=stream)
         with EtaTqdm(desc=f"* {description}", unit=" frames") as progress:
-            for frame in container.decode(stream):
+            for frame in iter_probe_frames(container, stream):
                 progress.update(1)
                 if frame.pts is None:
                     continue

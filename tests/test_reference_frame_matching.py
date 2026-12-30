@@ -351,8 +351,8 @@ def test_removable_window_distance_requires_90_percent_matching_frames(
         def __exit__(self, *_):
             return False
 
-        def decode(self, _stream):
-            return iter(frames)
+        def demux(self, _stream):
+            yield SimpleNamespace(decode=lambda: frames)
 
     monkeypatch.setattr(av, "open", lambda *_: Container())
     monkeypatch.setattr(
@@ -592,14 +592,19 @@ def test_scan_signal_types_decodes_from_start_without_seeking(monkeypatch) -> No
         def seek(self, *_args, **_kwargs):
             raise AssertionError("the beginning scan must not seek past the first frames")
 
-        def decode(self, _stream):
-            return iter([frame])
+        def demux(self, _stream):
+            def broken():
+                raise av.error.InvalidDataError(1, "bad opening packet")
+
+            yield SimpleNamespace(pts=99, decode=broken)
+            yield SimpleNamespace(decode=lambda: [frame])
 
     monkeypatch.setattr(av, "open", lambda *_: Container())
     monkeypatch.setattr(trim_padding, "classify_signal_types", lambda *_: {"BLACK"})
-    assert scan_signal_types(
-        Path("source.mkv"), 0.0, 0.1, 0.6, 4.5, 1.5, "test scan"
-    ) == {"BLACK"}
+    with pytest.warns(RuntimeWarning, match="PTS 99"):
+        assert scan_signal_types(
+            Path("source.mkv"), 0.0, 0.1, 0.6, 4.5, 1.5, "test scan"
+        ) == {"BLACK"}
 
 
 def test_find_first_dissimilar_frame_can_use_blue_screen_distance(
