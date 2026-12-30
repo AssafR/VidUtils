@@ -7,8 +7,9 @@ interpreter needs Tkinter. Select a capture or paste its local path and choose *
 You can also prefill the source box with `uv run vhs-review "capture.mkv"`.
 The app samples crop and cadence evidence and shows three tabs:
 
-- **Crop & tilt** shows measured edge insets, observed ranges, field depths
-  for recurring VHS tilt, subtitle limits, and the raw and aligned crops.
+- **Crop & tilt** shows measured edge insets, observed ranges, field depths,
+  subtitle limits, and the raw and aligned crops. See [Bottom tilt above a
+  black border](#bottom-tilt-above-a-black-border) for a worked example.
 - **Interlacing & telecine** shows the recommendation, sample coverage, and
   window counts. Use the treatment selector to make an explicit choice
   after reviewing ambiguous evidence.
@@ -327,7 +328,10 @@ is `frame[y0:y1, x0:x1]`. Per-edge values are inward pixel counts.
 `measure_frame_edges` returns a dictionary keyed by `left`, `right`,
 `top`, and `bottom`. Each immutable `EdgeObservation` contains the
 candidate `inset`, `defect_types`, `visibility_weight`, and optional
-`field_depths` in even/odd original-row order. An empty dictionary means
+`field_depths` in even/odd original-row order. On the bottom edge,
+`wide_tilt_depth` records a possible large displacement in that frame.
+Clip analysis checks how often the boundary recurs before using it.
+An empty dictionary means
 the frame lacks usable picture evidence. A zero inset in a returned
 observation means that edge had no detected defect. These observations
 are suitable for diagnostics or a downstream crop policy of your own.
@@ -353,12 +357,86 @@ when evaluating a subtitle-limited crop. Top-edge tilt detection is deferred.
 On an edge with confirmed recurring tilt, the crop suggestion covers the
 larger of the picture inset and tilt depth. Subtitle caps apply only to
 edges without confirmed tilt. Tilt depth is measured from the original
-edge and already includes any outer black strip. The alignment step may
-retain a row to meet the output dimension requirement.
+edge and already includes any outer black strip. Alignment can restore
+rows on a clean edge or crop extra rows to cover confirmed tilt.
 Side margins protect bright foreground when it lines up with other
 glyph-like components in the lower third of the picture. This is tuned
 for burned-in subtitles near the bottom. The top and bottom matte checks
 use their existing rules.
+
+### Bottom tilt above a black border
+
+#### How the Leigh 01 capture exposed the gap
+
+The investigation started with a report that `vhs-review` missed the
+visible bottom band on the 720×576 Leigh 01 original-audio capture.
+Replaying the crop analysis reproduced the problem. The detector measured
+five black rows, and the default even-size crop would remove only four.
+
+With the default 100 samples and seed 0, 95 frames had usable picture.
+Of those, 90 had a bottom inset within the 32-row search area. The first
+pass found tilt in 29 of those 90 frames. It needed 46 for a majority.
+In 62 frames the measurement stopped at the five black rows.
+
+Comparing scanlines farther into the picture revealed a second transition
+with a median horizontal shift of about 80 pixels.
+The first pass searches up to 12 pixels in either direction and follows
+damage inward from the edge, stopping at a clean row in each field after
+bridging isolated gaps. Several quiet rows above the black strip could
+therefore hide a much larger shift. The wider search found the boundary
+exactly 13 rows from the bottom in 52 frames.
+
+| Leigh 01 bottom measurement | Original | With the wider search |
+| --- | ---: | ---: |
+| Picture inset (`active_picture_inset`) | 5 | 5 |
+| Recurring tilt (`tilt_extent`) | None | 13 |
+| Suggested crop (`recommended_crop`) | 5 | 13 |
+| Aligned crop (mod 2) | 4 | 14 |
+
+All depths count from the original bottom edge. The 13 rows include the
+five black rows and eight rows of displaced picture. Cropping 12 would
+leave one affected row, so the planner removes 14 to keep the height even.
+The reported field depths of 4 and 5 describe the first pass. Read
+`tilt_extent` for the recurring boundary across the clip.
+
+#### How the wider search decides
+
+1. **Find a candidate in each frame.** For bottom insets up to 32 rows
+   with a black strip, [the edge detector](../src/vidutils/crop/crop_edge_measurement.py)
+   starts at the first picture row and keeps scanning past quiet rows.
+   It compares each pair of rows with the pair two rows inward so each
+   field lines up with itself. It searches the central 75% of the image
+   for shifts larger than 12 pixels, up to 128 pixels in either direction
+   or a quarter of the search width, whichever is smaller.
+2. **Check both halves of the image.** Each half needs enough detail
+   for a reliable match (reference standard deviation of at least 3 on
+   the 0–255 scale). At the same offset, normalized correlation must
+   improve over zero shift by more than 0.025 in each half. The mean
+   score must exceed 0.55 and improve by more than 0.08. The detector
+   keeps the boundary with the greatest mean improvement. This limits
+   false detections from a slanted object on one side.
+3. **Confirm the depth across frames.** [Clip analysis](../src/vidutils/crop/crop_area_detection.py)
+   uses these candidates only when the first pass fails to confirm
+   tilt. Depths within two rows of the candidate median must account for
+   a strict majority of frames with insets up to 32 rows, at least three
+   frames, and at least one eighth of all usable frames. The median of
+   the agreeing depths becomes `tilt_extent`. A single still can show a
+   candidate. Confirmation requires multiple frames.
+
+#### Regression checks
+
+Run `uv run pytest -q tests/test_crop_area_detection.py -k detached` to
+reproduce the failure pattern with synthetic frames. The tests generate
+a five-row black strip and a soft, displaced band whose boundary varies
+from 12 to 14 rows. They also check a clean border, displacement on only
+one side, a 50% tie, and shifts at inconsistent depths.
+
+For the original recording, run `uv run vhs-review "path/to/capture.mkv"`
+with the default sampling and mod 2 alignment. Compare **Crop & tilt**
+with the Leigh 01 table above. The synthetic tests run independently of
+that recording. The existing media checks retained aligned bottom crops
+of 8 pixels for Jeremiah (whole-clip sampling), 12 for Buffy, and 44 for
+Torchwood, where a subtitle limited the raw crop to 45 pixels.
 
 ### Gray side bars
 

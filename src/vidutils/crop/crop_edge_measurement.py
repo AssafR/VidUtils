@@ -18,6 +18,7 @@ class EdgeObservation:
     visibility_weight: float
     field_depths: tuple[int, int] | None = None
     flat_side_depth: int = 0
+    wide_tilt_depth: int | None = None
 
 
 def _oriented(gray):
@@ -56,6 +57,48 @@ def _disturbed_lines(tile, bottom):
         normal = np.median(differences[:, len(tile) // 2:], axis=1, keepdims=True)
         shifted[:-2] |= (differences > np.maximum(12, normal * 2.6 + 3)).sum(axis=0) >= 2
     return noisy, shifted
+
+
+def _wide_tilt_depth(edge):
+    """Find a displaced band separated from the black strip by quiet rows.
+
+    On Leigh 01 the first clean rows hid a larger shift 13 rows from the
+    bottom. See "Bottom tilt above a black border" in docs/crop-area-detection.md.
+    """
+    trim = edge.shape[1] // 8
+    # Include two reference rows beyond the deepest allowed boundary.
+    tile = edge[:34, trim:edge.shape[1] - trim]
+    width = tile.shape[1]
+    radius = min(128, width // 4)
+    if radius <= 12:
+        return None
+    picture = np.flatnonzero(~_black_lines(tile, "bottom"))
+    if not picture.size or picture[0] == 0:
+        return None
+    # Match two rows together so each field is compared with its own next
+    # scanline. Leave room on both sides of each template for the full search.
+    search = np.ascontiguousarray(tile, dtype=np.float32)
+    best_gain = .08
+    depth = None
+    for i in range(picture[0], len(tile) - 3):
+        scores = []
+        for left, right in ((radius, width // 2), (width // 2, width - radius)):
+            outer = search[i:i + 2, left - radius:right + radius]
+            inner = search[i + 2:i + 4, left:right]
+            if inner.std() < 3:
+                break
+            scores.append(cv2.matchTemplate(outer, inner, cv2.TM_CCOEFF_NORMED)[0])
+        if len(scores) != 2:
+            continue
+        score = (scores[0] + scores[1]) / 2
+        peak = int(score.argmax())
+        gain = score[peak] - score[radius]
+        # Both halves must improve at the same offset relative to zero shift.
+        if (abs(peak - radius) > 12 and score[peak] > .55 and gain > best_gain
+                and all(section[peak] - section[radius] > .025 for section in scores)):
+            best_gain = gain
+            depth = i + 2
+    return depth
 
 
 def _black_lines(tile, name):
@@ -159,7 +202,10 @@ def _flat_side_depth(edge):
 def _observe_edge(edge: np.ndarray, name: str) -> EdgeObservation:
     depth, kinds, fields = _measure(edge, name)
     flat_depth = _flat_side_depth(edge) if name in ("left", "right") else 0
-    return EdgeObservation(depth, kinds, _edge_visibility(edge, depth), fields, flat_depth)
+    wide_depth = None
+    if name == "bottom" and depth <= 32 and "black_bar" in kinds:
+        wide_depth = _wide_tilt_depth(edge)
+    return EdgeObservation(depth, kinds, _edge_visibility(edge, depth), fields, flat_depth, wide_depth)
 
 
 def measure_frame_edges(frame: np.ndarray) -> dict[str, EdgeObservation]:

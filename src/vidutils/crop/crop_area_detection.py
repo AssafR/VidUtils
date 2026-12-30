@@ -140,6 +140,24 @@ class CropDetector:
                             self.horizontal_masks, self.matte_depths)
 
 
+def _recurring_wide_tilt(visible_band, total):
+    """Confirm a detached transition using its depth across frames.
+
+    Keep the first pass's majority and one-eighth support requirements.
+    A wide search can match scene detail, so require at least three frames
+    to agree on the boundary even when the sample is small.
+    """
+    depths = [row.wide_tilt_depth for row in visible_band if row.wide_tilt_depth is not None]
+    required = max(3, len(visible_band) // 2 + 1, (total + 7) // 8)
+    if len(depths) < required:
+        return None
+    center = np.median(depths)
+    agreeing = [depth for depth in depths if abs(depth - center) <= 2]
+    if len(agreeing) >= required:
+        return int(np.median(agreeing))
+    return None
+
+
 def resolve_crop(evidence: CropEvidence, *, logos: Iterable[LogoMark] = (),
                  check_tiny_mark=None) -> CropAnalysis:
     """Apply clip-level layout, tilt, logo, and subtitle policy to observations."""
@@ -266,6 +284,8 @@ def resolve_crop(evidence: CropEvidence, *, logos: Iterable[LogoMark] = (),
         tilt_extent = (_weighted_depth(*zip(*tilt_depths), .50)
                        if len(tilt_depths) * 2 > len(visible_band)
                        and len(tilt_depths) * 8 >= len(observations) else None)
+        if name == "bottom" and tilt_extent is None:
+            tilt_extent = _recurring_wide_tilt(visible_band, len(observations))
         # Tilt depth is measured from the original edge and already includes
         # any outer border. Cover it without counting the border twice.
         target = max(inset, tilt_extent or 0)

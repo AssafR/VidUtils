@@ -217,6 +217,35 @@ def test_bottom_tilt_with_black_strip_and_uneven_fields():
     assert mixed.edges["bottom"].tilt_extent == 11
 
 
+def detached_band(depth=13, shift=80):
+    # Soft VHS detail keeps the first rows above the black strip quiet.
+    rng = np.random.default_rng(42)
+    row = rng.integers(70, 180, (1, 720), dtype=np.uint8)
+    frame = np.tile(cv2.GaussianBlur(row, (9, 1), 2), (192, 1))
+    frame[-5:] = 0
+    frame[-depth:-5] = np.roll(frame[-depth:-5], shift, axis=1)
+    return frame
+
+
+def test_detached_tilt_recurs_beyond_the_black_border():
+    clean = detached_band(shift=0)
+    frames = [detached_band(depth, shift) for depth, shift in [(12, 80), (13, -90), (14, 105)]]
+    bottom = analyze_crop_frames([clean, clean, *frames]).edges["bottom"]
+    assert bottom.active_picture_inset == 5
+    assert bottom.tilt_extent == bottom.recommended_crop == 13
+
+
+def test_detached_tilt_requires_a_recurring_boundary_across_the_picture():
+    clean = detached_band(shift=0)
+    partial = detached_band()
+    partial[:, 360:] = clean[:, 360:]
+    for frames in ([clean] * 5, [partial] * 5, [clean] * 3 + [detached_band()] * 3,
+                   [detached_band(depth) for depth in (11, 17, 23, 29, 13)]):
+        bottom = analyze_crop_frames(frames).edges["bottom"]
+        assert bottom.tilt_extent is None
+        assert bottom.recommended_crop == 5
+
+
 def test_confirmed_tilt_takes_priority_over_subtitle_candidates():
     clean = picture() // 2
     damaged = clean.copy()
