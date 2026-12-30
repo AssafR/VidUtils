@@ -1,10 +1,46 @@
 # Content-focused video padding detection and trimming
 
 Tooling to find and remove uninformative padding at the beginning or end of a
-video, including blue screens, black frames, and high-entropy static ("snow"),
-without re-encoding.
+video, including blue screens, black frames, and high-entropy static ("snow").
+The default trim copies streams. Optional resolution splitting encodes lossless
+parts when the retained video changes size.
 
 ## `trim_padding.py`
+
+### Split only when the retained video changes size
+
+```powershell
+uv run trim-padding "Tape 28.mkv" --split-on-resolution-change --dry-run
+uv run trim-padding "Tape 28.mkv" --split-on-resolution-change
+```
+
+The optional flag stages the usual keyframe-aligned stream copy beside the
+destination, verifies its duration, then checks every decoded picture in that
+copy. A change confined to discarded padding creates no extra part. Padding
+retained for keyframe alignment counts as part of the clip.
+
+* A single size keeps `Tape 28_trimmed.mkv` and all streams copied by the trim.
+* A switch and return produce files such as `Tape 28_trimmed_001_720x576_PAL.mkv`,
+  `Tape 28_trimmed_002_720x480_NTSC.mkv` and `Tape 28_trimmed_003_720x576_PAL.mkv`.
+  For 704- and 720-pixel widths, PAL marks 576 lines and NTSC marks 480 lines.
+  The labels describe dimensions only. Other sizes end with the exact dimensions.
+  Every run is kept. Only the numbered parts are published for a mixed clip.
+* `-o edited.mkv` sets the single output or the stem for the numbered parts.
+  Inspection clips keep their usual names. Dry run prints the policy and skips
+  staging and resolution detection.
+
+To preview exact part names for an existing trimmed file, run
+`uv run vhs-segment "Tape 28_trimmed.mkv" --dry-run --report scan.json`.
+This decodes the file and lists each run in order. A single run means the
+trim utility would keep one unnumbered file. A return to an earlier size
+always starts a new numbered part, even after a one-picture change.
+
+Allow temporary disk space for the stream copy and, for mixed footage, all
+lossless parts. Mixed footage uses the [VHS splitter](../README.md#split-a-recording-at-every-resolution-change)
+with FFV1 video and the first audio track as PCM. Other tracks and chapters
+are omitted. Review timing and pixel aspect warnings before processing each part.
+Use a fresh stem when changing cuts. Overwrite applies to matching destinations
+and leaves older, differently named outputs in place.
 
 ```
 uv run trim-padding tests\data\trailing-keyframe-overlap.mkv --dry-run

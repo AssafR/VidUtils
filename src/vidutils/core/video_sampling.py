@@ -1,4 +1,4 @@
-"""Bounded sampling in video-stream-relative presentation time."""
+"""Sequential decoding and bounded video sampling."""
 
 from dataclasses import dataclass
 from fractions import Fraction
@@ -41,6 +41,15 @@ def _seek(container, stream, seconds, time_base, origin):
 
 def _presentation_time(frame, time_base, origin):
     return frame.pts * (frame.time_base or time_base) - origin * time_base
+
+
+def iter_video_frames(container, stream, *, on_error):
+    """Decode in presentation order, including untimed pictures and the drain packet."""
+    for packet in container.demux(stream):
+        try:
+            yield from packet.decode()
+        except av.error.InvalidDataError as exc:
+            on_error(packet.pts, exc)
 
 
 def read_video_window(container, stream, start, count, *, lead_in=2, retry_lead_in=5,

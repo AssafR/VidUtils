@@ -601,6 +601,42 @@ def _run_ffmpeg(command: list[str]) -> int:
         print("\n\n", flush=True)
 
 
+def publish_trimmed(staged: Path, output: Path, *, overwrite: bool, source: Path) -> list[Path]:
+    """Publish a staged stream copy intact or split its decoded resolution runs."""
+    from vidutils.core.path_utils import publish_file
+    from vidutils.vhs import mixed_video
+
+    def boundaries(report):
+        if report["decode_errors"]:
+            raise ValueError(f"Could not verify all cuts. {report['first_error']}")
+        return [(r.start, r.end, r.width, r.height) for r in report["segments"]]
+
+    plan = mixed_video.scan(staged, output_dir=output.parent, prefix=output.stem)
+    expected = boundaries(plan)
+    if not expected:
+        raise ValueError("No pictures decoded in the trimmed video")
+    paths = [output] if len(expected) == 1 else [Path(run.path) for run in plan["segments"]]
+    for path in paths:
+        if path.resolve() == source.resolve():
+            raise ValueError(f"Part would replace the original video at {path}")
+        if path.is_dir() or (path.exists() and not overwrite):
+            raise FileExistsError(str(path))
+
+    report = plan
+    if len(expected) > 1:
+        report = mixed_video.split(staged, output_dir=staged.parent, prefix=output.stem)
+        if boundaries(report) != expected:
+            raise ValueError("Resolution boundaries changed between scan and split")
+
+    for path, run in zip(paths, report["segments"], strict=True):
+        part = staged if len(expected) == 1 else Path(run.path)
+        publish_file(part, path, overwrite=overwrite)
+        print(f"* Wrote {path} ({run.frames} frames, {run.width}x{run.height})")
+        for warning in run.warnings:
+            print(f"* Warning: {warning}")
+    return paths
+
+
 def build_inspection_clip_commands(
     video_file: Path,
     beginning_output: Path,

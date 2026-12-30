@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from vidutils.trimming import trim_padding
 
@@ -108,6 +110,10 @@ def main(argv: list[str] | None = None) -> int:
         "(slower)",
     )
     parser.add_argument(
+        "--split-on-resolution-change", action="store_true",
+        help="Check the trimmed MKV and write numbered lossless parts only if dimensions change",
+    )
+    parser.add_argument(
         "--overwrite", action="store_true", help="Overwrite all output files"
     )
     parser.add_argument(
@@ -154,6 +160,11 @@ def main(argv: list[str] | None = None) -> int:
     if shutil.which("ffmpeg") is None:
         parser.error("ffmpeg was not found on PATH")
     output = args.output or video.with_name(f"{video.stem}_trimmed.mkv")
+    if args.split_on_resolution_change:
+        if output.suffix.lower() != ".mkv":
+            parser.error("--split-on-resolution-change requires an .mkv output")
+        if output.resolve() == video.resolve():
+            parser.error("--output must differ from the input")
     beginning_output = video.with_name(f"{video.stem}_begin.mkv")
     ending_output = video.with_name(f"{video.stem}_end.mkv")
 
@@ -268,31 +279,40 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--output must not use a *_begin.mkv or *_end.mkv inspection filename")
 
     print(f"* {subprocess.list2cmdline(command)}")
+    if args.split_on_resolution_change:
+        print(f"* Stage the trim and check decoded dimensions. Keep {output} for one size "
+              f"or write numbered parts such as {output.stem}_001_720x576_PAL.mkv.")
     for inspection_path, inspection_command in inspection_commands:
         print(f"** Inspection clip {inspection_path}:")
         print(f"** {subprocess.list2cmdline(inspection_command)}")
     if args.dry_run:
         return 0
 
-    result = trim_padding._run_ffmpeg(command)
     try:
-        if result != 0:
-            return result
-        out_first, out_last = trim_padding.video_pts_span(output)
-        # Output times are shifted to start near 0; the span must cover the content.
-        if out_last - out_first < last_time - first_time - 1e-3:
-            print(
-                f"* ERROR: output video spans "
-                f"{trim_padding.format_time_difference(out_first, out_last)}, shorter than "
-                f"the content ({trim_padding.format_time_difference(first_time, last_time)}); "
-                "cut is wrong.",
-                file=sys.stderr,
-            )
-            return 1
-        print(
-            f"* Wrote {output} "
-            f"(video spans {trim_padding.format_time_difference(out_first, out_last)})"
-        )
+        staging = TemporaryDirectory(dir=output.parent) if args.split_on_resolution_change else nullcontext()
+        with staging as directory:
+            trimmed = Path(directory) / "trim.mkv" if directory else output
+            result = trim_padding._run_ffmpeg([*command[:-1], str(trimmed)])
+            if result != 0:
+                return result
+            out_first, out_last = trim_padding.video_pts_span(trimmed)
+            # Output times are shifted to start near 0. Check coverage before splitting.
+            if out_last - out_first < last_time - first_time - 1e-3:
+                print(
+                    f"* ERROR: output video spans "
+                    f"{trim_padding.format_time_difference(out_first, out_last)}, shorter than "
+                    f"the content ({trim_padding.format_time_difference(first_time, last_time)}); "
+                    "cut is wrong.",
+                    file=sys.stderr,
+                )
+                return 1
+            if args.split_on_resolution_change:
+                trim_padding.publish_trimmed(trimmed, output, overwrite=args.overwrite, source=video)
+            else:
+                print(
+                    f"* Wrote {output} "
+                    f"(video spans {trim_padding.format_time_difference(out_first, out_last)})"
+                )
         for inspection_path, inspection_command in inspection_commands:
             inspection_result = trim_padding._run_ffmpeg(inspection_command)
             if inspection_result != 0:
@@ -303,6 +323,9 @@ def main(argv: list[str] | None = None) -> int:
                 return inspection_result
             print(f"** Wrote inspection clip {inspection_path}")
         return 0
+    except (OSError, ValueError, av.error.FFmpegError) as exc:
+        print(f"* ERROR: {exc}", file=sys.stderr)
+        return 1
     finally:
         print(f"* {report}")
 

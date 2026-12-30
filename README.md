@@ -41,6 +41,52 @@ interfaces live in `src/vidutils/cli/`. For example and experiment scripts, run 
 Notebooks are in `notebooks/`, automated tests are in `tests/`, and the saved
 metrics and reference-image samples are in `data/samples/`.
 
+## Split a recording at every resolution change
+
+To remove padding first and split only when the retained dimensions change,
+run [`uv run trim-padding "Tape 28.mkv" --split-on-resolution-change`](docs/content-trim.md#split-only-when-the-retained-video-changes-size).
+One resolution keeps the usual stream-copied `Tape 28_trimmed.mkv`.
+
+Run either command independently. The preview scans the entire video and writes
+only the requested JSON. The second command writes the clips in one pass.
+
+```powershell
+uv run vhs-segment "Tape 28.mkv" --dry-run --report scan.json
+uv run vhs-segment "Tape 28.mkv" --output-dir parts --report cuts.json
+```
+
+Each consecutive run of equal decoded width and height becomes its own file,
+including one-frame changes. A return to an earlier size starts another file.
+For example, `Tape 28_001_720x576_PAL.mkv` and `Tape 28_002_720x480_NTSC.mkv` can each
+be opened in `vhs-review` or processed separately with `vhs-convert`.
+For 704- or 720-pixel widths, the suffix identifies 576-line (PAL) and 480-line
+(NTSC) captures by size alone. Check cadence independently. Other rasters end
+with their dimensions, for example `Tape 28_003_640x480.mkv`. Use
+`--prefix` to change the stem. Existing files are protected. A failed run
+leaves earlier completed clips available. Use a fresh directory for a rerun.
+
+The splitter uses PyAV and FFmpeg libraries. FFV1 preserves decoded pictures at
+their native size, including both fields. Allow space for large lossless files.
+The first audio track is decoded to 32-bit PCM with its original channels and
+sample rate. Additional streams, chapters and subtitles are omitted. Check
+pixel aspect and field order before delivery, particularly on anamorphic tapes.
+Choose crop, deinterlacing and cadence separately for each file.
+
+Frame ranges are zero-based with an exclusive end. Source times are seconds.
+The next picture's presentation timestamp defines the cut for both video and
+audio. Each file starts a local clock with millisecond precision. Repeated, missing or
+backward times are interpolated to the next usable timestamp within 16 pictures.
+Without an anchor the fallback is the last usable short interval, decoded
+duration or 40 ms. The final picture's end is estimated. A damaged clock can
+misplace audio. Review JSON warnings, audio offsets and end differences in
+seconds. A reported frame rate can be misleading. The scanner uses decoded
+dimensions and retains every returned picture, including marked corrupt frames.
+Exit 1 flags decoding damage and exit 2 indicates a failed operation.
+
+Python callers can use `vidutils.vhs.mixed_video.scan(path)` or
+`vidutils.vhs.mixed_video.split(path, output_dir="parts")`. Both return a
+dictionary with an ordered list of Segment records under `segments`.
+
 ## Package layout
 
 - `core/`: shared decoding, video sampling, time and path handling, and file renaming.
